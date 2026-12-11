@@ -1,0 +1,323 @@
+use serde::Serialize;
+use serde_json::Value;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Debug)]
+pub enum WorkerEvent {
+    Progress(Value),
+    SetupDone,
+    Done(Value),
+    Error(String),
+    Stopped,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RenderJob {
+    pub replay_path: String,
+    pub output_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub rounds_spec: String,
+    pub appearance_path: String,
+    pub graphics_preset: String,
+    pub encoder: String,
+    pub bg_opacity: u32,
+    pub board_opacity: u32,
+    pub bgm_volume: f32,
+    pub sfx_volume: f32,
+    pub engine_settings: Value,
+    pub countdown: bool,
+    pub show_profile: bool,
+    pub show_scoreboard: bool,
+    pub show_header: bool,
+    pub split_rounds: bool,
+}
+
+/// Locate how to invoke the Electron CLI renderer:
+/// 1) Packaged sibling binary (`tetrio-replay-renderer` / `tetrio-replay-renderer.exe` or `renderer/tetrio-replay-renderer...`)
+/// 2) Dev repo (`electron43` / `electron` with `package.json` root)
+pub fn find_cli_command() -> Result<(String, Vec<String>, Option<PathBuf>), String> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
+    if let Some(dir) = &exe_dir {
+        #[cfg(target_os = "windows")]
+        let candidates = [
+            dir.join("renderer").join("tetrio-replay-renderer.exe"),
+            dir.join("tetrio-replay-renderer-engine.exe"),
+            dir.join("tetrio-replay-renderer.exe"),
+        ];
+        #[cfg(not(target_os = "windows"))]
+        let candidates = [
+            dir.join("renderer").join("tetrio-replay-renderer"),
+            dir.join("tetrio-replay-renderer-engine"),
+        ];
+        for cand in candidates {
+            if cand.is_file() {
+                return Ok((
+                    cand.to_string_lossy().to_string(),
+                    vec!["--cli".to_string()],
+                    Some(dir.clone()),
+                ));
+            }
+        }
+    }
+
+    let mut search_roots = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        search_roots.push(cwd);
+    }
+    if let Some(dir) = &exe_dir {
+        search_roots.push(dir.clone());
+    }
+
+    for start in search_roots {
+        let mut cur = Some(start.as_path());
+        while let Some(p) = cur {
+            if p.join("package.json").is_file() && p.join("src").join("main.js").is_file() {
+                let electron_bin = if which_exists("electron43") {
+                    "electron43"
+                } else if which_exists("electron") {
+                    "electron"
+                } else {
+                    "npx"
+                };
+                let args = if electron_bin == "npx" {
+                    vec!["electron".to_string(), ".".to_string(), "--cli".to_string()]
+                } else {
+                    vec![".".to_string(), "--cli".to_string()]
+                };
+                return Ok((electron_bin.to_string(), args, Some(p.to_path_buf())));
+            }
+            cur = p.parent();
+        }
+    }
+
+    Err("Could not locate TETR.IO renderer engine (electron43 or packaged engine binary).".to_string())
+}
+
+fn which_exists(bin: &str) -> bool {
+    Command::new("which")
+        .arg(bin)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn spawn_setup<F>(
+    replay_path: Option<String>,
+    active_child: Arc<Mutex<Option<Child>>>,
+    cancel_flag: Arc<AtomicBool>,
+    emit: F,
+) where
+    F: Fn(WorkerEvent) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        cancel_flag.store(false, Ordering::SeqCst);
+        let (bin, mut args, cwd) = match find_cli_command() {
+            Ok(v) => v,
+            Err(e) => {
+                emit(WorkerEvent::Error(e));
+                return;
+            }
+        };
+        args.push("--setup".to_string());
+        args.push("--json".to_string());
+        if let Some(rp) = replay_path {
+            if !rp.is_empty() {
+                args.push(rp);
+            }
+        }
+        run_cli_process(bin, args, cwd, active_child, cancel_flag, emit);
+    });
+}
+
+pub fn spawn_render<F>(
+    job: RenderJob,
+    active_child: Arc<Mutex<Option<Child>>>,
+    cancel_flag: Arc<AtomicBool>,
+    emit: F,
+) where
+    F: Fn(WorkerEvent) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        cancel_flag.store(false, Ordering::SeqCst);
+        let (bin, mut args, cwd) = match find_cli_command() {
+            Ok(v) => v,
+            Err(e) => {
+                emit(WorkerEvent::Error(e));
+                return;
+            }
+        };
+
+        args.push(job.replay_path);
+        args.push(job.output_path);
+        args.push("--json".to_string());
+        args.push("--width".to_string());
+        args.push(job.width.to_string());
+        args.push("--height".to_string());
+        args.push(job.height.to_string());
+        args.push("--fps".to_string());
+        args.push(job.fps.to_string());
+        if !job.rounds_spec.is_empty() {
+            args.push("--rounds".to_string());
+            args.push(job.rounds_spec);
+        }
+        if !job.appearance_path.is_empty() {
+            args.push("--appearance".to_string());
+            args.push(job.appearance_path);
+        }
+        args.push("--graphics".to_string());
+        args.push(job.graphics_preset);
+        args.push("--encoder".to_string());
+        args.push(job.encoder);
+        args.push("--bg-opacity".to_string());
+        args.push(job.bg_opacity.to_string());
+        args.push("--board-opacity".to_string());
+        args.push(job.board_opacity.to_string());
+        args.push("--bgm-volume".to_string());
+        args.push(format!("{:.2}", job.bgm_volume));
+        args.push("--sfx-volume".to_string());
+        args.push(format!("{:.2}", job.sfx_volume));
+        args.push("--engine-settings".to_string());
+        args.push(job.engine_settings.to_string());
+        args.push(if job.countdown { "--countdown" } else { "--no-countdown" }.to_string());
+        args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());
+        args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
+        if job.show_header {
+            args.push("--header".to_string());
+        }
+        if job.split_rounds {
+            args.push("--split-rounds".to_string());
+        }
+
+        run_cli_process(bin, args, cwd, active_child, cancel_flag, emit);
+    });
+}
+
+fn run_cli_process<F>(
+    bin: String,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    active_child: Arc<Mutex<Option<Child>>>,
+    cancel_flag: Arc<AtomicBool>,
+    emit: F,
+) where
+    F: Fn(WorkerEvent) + Send + 'static,
+{
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args)
+        .env_remove("ELECTRON_RUN_AS_NODE")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            emit(WorkerEvent::Error(format!("Failed to launch renderer: {e}")));
+            return;
+        }
+    };
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    if let Ok(mut guard) = active_child.lock() {
+        *guard = Some(child);
+    }
+
+    let stderr_buf = Arc::new(Mutex::new(String::new()));
+    let stderr_buf_clone = stderr_buf.clone();
+    if let Some(err_stream) = stderr {
+        std::thread::spawn(move || {
+            let reader = BufReader::new(err_stream);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut b) = stderr_buf_clone.lock() {
+                    if b.len() < 4096 {
+                        b.push_str(&line);
+                        b.push('\n');
+                    }
+                }
+            }
+        });
+    }
+
+    let mut saw_terminal_event = false;
+    if let Some(out_stream) = stdout {
+        let reader = BufReader::new(out_stream);
+        for line in reader.lines().map_while(Result::ok) {
+            if let Some(json_str) = line.strip_prefix("@@JSON@@") {
+                if let Ok(v) = serde_json::from_str::<Value>(json_str) {
+                    let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                    match kind {
+                        "progress" => emit(WorkerEvent::Progress(v)),
+                        "setup-done" => {
+                            saw_terminal_event = true;
+                            emit(WorkerEvent::SetupDone);
+                        }
+                        "done" => {
+                            saw_terminal_event = true;
+                            emit(WorkerEvent::Done(v));
+                        }
+                        "error" => {
+                            saw_terminal_event = true;
+                            let msg = v
+                                .get("message")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("Unknown error")
+                                .to_string();
+                            emit(WorkerEvent::Error(msg));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    let exit_status = if let Ok(mut guard) = active_child.lock() {
+        guard.take().and_then(|mut c| c.wait().ok())
+    } else {
+        None
+    };
+
+    if cancel_flag.load(Ordering::SeqCst) {
+        emit(WorkerEvent::Stopped);
+    } else if !saw_terminal_event {
+        let ok = exit_status.map(|s| s.success()).unwrap_or(false);
+        if !ok {
+            let err_tail = stderr_buf
+                .lock()
+                .map(|b| b.trim().to_string())
+                .unwrap_or_default();
+            let msg = if err_tail.is_empty() {
+                "Renderer process exited unexpectedly.".to_string()
+            } else {
+                err_tail
+            };
+            emit(WorkerEvent::Error(msg));
+        }
+    }
+}
+
+pub fn open_folder_containing(path: &Path) {
+    let target = path.parent().unwrap_or(path);
+    #[cfg(target_os = "linux")]
+    let _ = Command::new("xdg-open").arg(target).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg("-R").arg(path).spawn();
+}

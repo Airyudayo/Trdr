@@ -8,4 +8,5 @@ __pycache__/
 tetrio replay/
 dist/
 .build-cache/
+native-ui/target/
 

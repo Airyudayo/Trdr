@@ -1,0 +1,403 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod replay;
+mod worker;
+
+use serde_json::{json, Value};
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::window::WindowBuilder;
+use worker::{RenderJob, WorkerEvent};
+use wry::http::Response;
+use wry::{DragDropEvent, WebViewBuilder};
+
+const INDEX_HTML: &[u8] = include_bytes!("../../src/ui/index.html");
+const STYLES_CSS: &[u8] = include_bytes!("../../src/ui/styles.css");
+const APP_JS: &[u8] = include_bytes!("../../src/ui/app.js");
+const PREVIEW_ENGINE_JS: &[u8] = include_bytes!("../../src/ui/preview-engine.js");
+
+const INIT_SCRIPT: &str = r#"
+(() => {
+  const pending = new Map();
+  const progressListeners = new Set();
+  let nextId = 1;
+
+  window.__resolveIpc = (id, ok, payload) => {
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    if (ok) entry.resolve(payload);
+    else entry.reject(new Error(typeof payload === 'string' ? payload : (payload?.message || 'IPC error')));
+  };
+
+  window.__emitProgress = (data) => {
+    for (const cb of progressListeners) {
+      try { cb(data); } catch (e) { console.error(e); }
+    }
+  };
+
+  window.__onNativeFileDrop = (filePath) => {
+    if (filePath && typeof loadReplayFile === 'function') {
+      loadReplayFile(filePath);
+    }
+  };
+
+  function invoke(method, args = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      window.ipc.postMessage(JSON.stringify({ id, method, args }));
+    });
+  }
+
+  window.api = {
+    getClientStatus: () => invoke('getClientStatus'),
+    setupClient: (replayPath) => invoke('setupClient', { replayPath }),
+    pickReplay: () => invoke('pickReplay'),
+    pickOutput: (defaultPath) => invoke('pickOutput', { defaultPath }),
+    pickAppearance: () => invoke('pickAppearance'),
+    inspectReplay: (filePath) => invoke('inspectReplay', { filePath }),
+    fetchReplayById: (replayId) => invoke('fetchReplayById', { replayId }),
+    previewRound: (filePath, roundIndex) => invoke('previewRound', { filePath, roundIndex }),
+    startRender: (options) => invoke('startRender', { options }),
+    stopRender: () => invoke('stopRender'),
+    openFolder: (filePath) => invoke('openFolder', { filePath }),
+    onProgress: (cb) => {
+      progressListeners.add(cb);
+      return () => progressListeners.delete(cb);
+    },
+  };
+})();
+"#;
+
+#[derive(Debug)]
+enum UserEvent {
+    IpcRequest(String),
+    ResolveIpc {
+        id: u64,
+        ok: bool,
+        payload: Value,
+    },
+    Progress(Value),
+    FileDrop(String),
+}
+
+fn send_resolve(proxy: &EventLoopProxy<UserEvent>, id: u64, ok: bool, payload: Value) {
+    let _ = proxy.send_event(UserEvent::ResolveIpc { id, ok, payload });
+}
+
+fn handle_ipc_request(
+    req_str: &str,
+    proxy: EventLoopProxy<UserEvent>,
+    cache_dir: PathBuf,
+    active_child: Arc<Mutex<Option<Child>>>,
+    cancel_flag: Arc<AtomicBool>,
+) {
+    let Ok(v) = serde_json::from_str::<Value>(req_str) else {
+        return;
+    };
+    let id = v.get("id").and_then(|n| n.as_u64()).unwrap_or(0);
+    let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let args = v.get("args").cloned().unwrap_or(Value::Null);
+
+    match method {
+        "getClientStatus" => {
+            let ready = replay::is_client_ready(&cache_dir);
+            send_resolve(
+                &proxy,
+                id,
+                true,
+                json!({
+                    "ready": ready,
+                    "cacheDir": cache_dir.to_string_lossy(),
+                }),
+            );
+        }
+        "pickReplay" => {
+            std::thread::spawn(move || {
+                let path = rfd::FileDialog::new()
+                    .set_title("Select TETR.IO Replay")
+                    .add_filter("TETR.IO Replays", &["ttr", "ttrm", "json"])
+                    .pick_file()
+                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                    .unwrap_or(Value::Null);
+                send_resolve(&proxy, id, true, path);
+            });
+        }
+        "pickOutput" => {
+            let default_path = args
+                .get("defaultPath")
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_string());
+            std::thread::spawn(move || {
+                let mut dlg = rfd::FileDialog::new()
+                    .set_title("Save MP4 Video")
+                    .add_filter("MP4 Video", &["mp4"]);
+                if let Some(dp) = default_path {
+                    let p = Path::new(&dp);
+                    if let Some(dir) = p.parent() {
+                        if dir.exists() {
+                            dlg = dlg.set_directory(dir);
+                        }
+                    }
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        dlg = dlg.set_file_name(name);
+                    }
+                }
+                let path = dlg
+                    .save_file()
+                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                    .unwrap_or(Value::Null);
+                send_resolve(&proxy, id, true, path);
+            });
+        }
+        "pickAppearance" => {
+            std::thread::spawn(move || {
+                let path = rfd::FileDialog::new()
+                    .set_title("Select TETR.IO Config (.ttc) or TETR.IO PLUS (.tpse)")
+                    .add_filter("TETR.IO Appearance", &["ttc", "tpse"])
+                    .pick_file()
+                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                    .unwrap_or(Value::Null);
+                send_resolve(&proxy, id, true, path);
+            });
+        }
+        "inspectReplay" => {
+            let file_path = args
+                .get("filePath")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            std::thread::spawn(move || match replay::inspect_replay(Path::new(&file_path)) {
+                Ok(info) => send_resolve(&proxy, id, true, serde_json::to_value(info).unwrap_or(Value::Null)),
+                Err(err) => send_resolve(&proxy, id, false, Value::String(err)),
+            });
+        }
+        "fetchReplayById" => {
+            let replay_id = args
+                .get("replayId")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            std::thread::spawn(move || {
+                match replay::fetch_replay_by_id(&replay_id, &cache_dir) {
+                    Ok((fetched_id, saved_path, suggested_out)) => send_resolve(
+                        &proxy,
+                        id,
+                        true,
+                        json!({
+                            "id": fetched_id,
+                            "path": saved_path.to_string_lossy(),
+                            "suggestedOutputPath": suggested_out.to_string_lossy(),
+                        }),
+                    ),
+                    Err(err) => send_resolve(&proxy, id, false, Value::String(err)),
+                }
+            });
+        }
+        "setupClient" => {
+            let replay_path = args
+                .get("replayPath")
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_string());
+            let cache_c = cache_dir.clone();
+            worker::spawn_setup(replay_path, active_child, cancel_flag, move |ev| match ev {
+                WorkerEvent::Progress(p) => {
+                    let _ = proxy.send_event(UserEvent::Progress(p));
+                }
+                WorkerEvent::SetupDone => {
+                    send_resolve(
+                        &proxy,
+                        id,
+                        true,
+                        json!({ "ready": true, "cacheDir": cache_c.to_string_lossy() }),
+                    );
+                }
+                WorkerEvent::Error(msg) => send_resolve(&proxy, id, false, Value::String(msg)),
+                WorkerEvent::Stopped => {
+                    send_resolve(&proxy, id, false, Value::String("Setup stopped by user.".to_string()));
+                }
+                WorkerEvent::Done(_) => {}
+            });
+        }
+        "startRender" => {
+            let opts = args.get("options").cloned().unwrap_or(Value::Null);
+            let job = RenderJob {
+                replay_path: opts.get("replayPath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                output_path: opts.get("outputPath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                width: opts.get("width").and_then(|n| n.as_u64()).unwrap_or(1920) as u32,
+                height: opts.get("height").and_then(|n| n.as_u64()).unwrap_or(1080) as u32,
+                fps: opts.get("fps").and_then(|n| n.as_u64()).unwrap_or(60) as u32,
+                rounds_spec: opts.get("roundsSpec").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                appearance_path: opts.get("appearancePath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                graphics_preset: opts.get("graphicsPreset").and_then(|s| s.as_str()).unwrap_or("high").to_string(),
+                encoder: opts.get("encoder").and_then(|s| s.as_str()).unwrap_or("auto").to_string(),
+                bg_opacity: opts.get("bgOpacity").and_then(|n| n.as_u64()).unwrap_or(100) as u32,
+                board_opacity: opts.get("boardOpacity").and_then(|n| n.as_u64()).unwrap_or(85) as u32,
+                bgm_volume: opts.get("bgmVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
+                sfx_volume: opts.get("sfxVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
+                engine_settings: opts.get("engineSettings").cloned().unwrap_or_else(|| json!({})),
+                countdown: opts.get("countdown").and_then(|b| b.as_bool()).unwrap_or(true),
+                show_profile: opts.get("showProfile").and_then(|b| b.as_bool()).unwrap_or(true),
+                show_scoreboard: opts.get("showScoreboard").and_then(|b| b.as_bool()).unwrap_or(true),
+                show_header: opts.get("showHeader").and_then(|b| b.as_bool()).unwrap_or(false),
+                split_rounds: opts.get("splitRounds").and_then(|b| b.as_bool()).unwrap_or(false),
+            };
+            worker::spawn_render(job, active_child, cancel_flag, move |ev| match ev {
+                WorkerEvent::Progress(p) => {
+                    let _ = proxy.send_event(UserEvent::Progress(p));
+                }
+                WorkerEvent::Done(res) => send_resolve(&proxy, id, true, res),
+                WorkerEvent::Error(msg) => send_resolve(&proxy, id, false, Value::String(msg)),
+                WorkerEvent::Stopped => {
+                    send_resolve(&proxy, id, false, Value::String("Render stopped by user.".to_string()));
+                }
+                WorkerEvent::SetupDone => {}
+            });
+        }
+        "stopRender" => {
+            cancel_flag.store(true, Ordering::SeqCst);
+            let mut stopped = false;
+            if let Ok(mut guard) = active_child.lock() {
+                if let Some(child) = guard.as_mut() {
+                    let _ = child.kill();
+                    stopped = true;
+                }
+            }
+            send_resolve(&proxy, id, true, Value::Bool(stopped));
+        }
+        "openFolder" => {
+            if let Some(fp) = args.get("filePath").and_then(|s| s.as_str()) {
+                worker::open_folder_containing(Path::new(fp));
+            }
+            send_resolve(&proxy, id, true, Value::Null);
+        }
+        _ => {
+            send_resolve(&proxy, id, false, Value::String(format!("Unknown IPC method: {method}")));
+        }
+    }
+}
+
+fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
+    let clean = path.trim_start_matches('/');
+    let (mime, body): (&str, &'static [u8]) = match clean {
+        "" | "index.html" => ("text/html; charset=utf-8", INDEX_HTML),
+        "styles.css" => ("text/css; charset=utf-8", STYLES_CSS),
+        "app.js" => ("application/javascript; charset=utf-8", APP_JS),
+        "preview-engine.js" => ("application/javascript; charset=utf-8", PREVIEW_ENGINE_JS),
+        _ => ("text/plain", b"Not Found"),
+    };
+    let status = if mime == "text/plain" { 404 } else { 200 };
+    Response::builder()
+        .status(status)
+        .header("Content-Type", mime)
+        .body(Cow::Borrowed(body))
+        .unwrap()
+}
+
+fn main() -> wry::Result<()> {
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let window = WindowBuilder::new()
+        .with_title("TETR.IO Replay Renderer")
+        .with_inner_size(LogicalSize::new(920.0, 760.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 620.0))
+        .build(&event_loop)
+        .unwrap();
+
+    let cache_dir = replay::get_cache_dir();
+    let active_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+
+    let ipc_proxy = proxy.clone();
+    let drop_proxy = proxy.clone();
+
+    let builder = WebViewBuilder::new()
+        .with_custom_protocol("app".into(), |_webview_id, req| {
+            serve_asset(req.uri().path())
+        })
+        .with_url("app://localhost/index.html")
+        .with_initialization_script(INIT_SCRIPT)
+        .with_ipc_handler(move |req| {
+            let _ = ipc_proxy.send_event(UserEvent::IpcRequest(req.body().clone()));
+        })
+        .with_drag_drop_handler(move |ev| {
+            if let DragDropEvent::Drop { paths, .. } = ev {
+                if let Some(first) = paths.first() {
+                    let _ = drop_proxy.send_event(UserEvent::FileDrop(
+                        first.to_string_lossy().to_string(),
+                    ));
+                }
+            }
+            false
+        });
+
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window.default_vbox().expect("GTK default vbox");
+        builder.build_gtk(vbox)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let webview = builder.build(&window)?;
+
+    let child_on_exit = active_child.clone();
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                if let Ok(mut guard) = child_on_exit.lock() {
+                    if let Some(child) = guard.as_mut() {
+                        let _ = child.kill();
+                    }
+                }
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(ue) => match ue {
+                UserEvent::IpcRequest(body) => {
+                    handle_ipc_request(
+                        &body,
+                        proxy.clone(),
+                        cache_dir.clone(),
+                        active_child.clone(),
+                        cancel_flag.clone(),
+                    );
+                }
+                UserEvent::ResolveIpc { id, ok, payload } => {
+                    let js = format!(
+                        "window.__resolveIpc({id}, {}, {});",
+                        if ok { "true" } else { "false" },
+                        serde_json::to_string(&payload).unwrap_or_else(|_| "null".to_string())
+                    );
+                    let _ = webview.evaluate_script(&js);
+                }
+                UserEvent::Progress(data) => {
+                    let js = format!(
+                        "window.__emitProgress({});",
+                        serde_json::to_string(&data).unwrap_or_else(|_| "{}".to_string())
+                    );
+                    let _ = webview.evaluate_script(&js);
+                }
+                UserEvent::FileDrop(path) => {
+                    let js = format!(
+                        "window.__onNativeFileDrop({});",
+                        serde_json::to_string(&path).unwrap_or_else(|_| "null".to_string())
+                    );
+                    let _ = webview.evaluate_script(&js);
+                }
+            },
+            _ => {}
+        }
+    });
+}

@@ -10,8 +10,8 @@ const themeSelect = document.getElementById('themeSelect');
 
 function moveTabIndicator(btn) {
   if (!btn || !tabIndicator) return;
-  tabIndicator.style.width = `${btn.offsetWidth}px`;
-  tabIndicator.style.transform = `translateX(${btn.offsetLeft - 4}px)`;
+  tabIndicator.style.height = `${btn.offsetHeight - 20}px`;
+  tabIndicator.style.transform = `translateY(${btn.offsetTop + 10}px)`;
 }
 
 function applyTheme(theme) {
@@ -21,22 +21,122 @@ function applyTheme(theme) {
   localStorage.setItem('appTheme', mode);
 }
 
-applyTheme(localStorage.getItem('appTheme') || 'dark');
+applyTheme(localStorage.getItem('appTheme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
 themeSelect.addEventListener('change', () => applyTheme(themeSelect.value));
 
-for (const btn of tabBtns) {
-  btn.addEventListener('click', () => {
-    const target = btn.dataset.tab;
-    tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
-    tabPanels.forEach((p) => p.classList.toggle('active', p.id === `tab-${target}`));
-    moveTabIndicator(btn);
+// Tab switching with a directional slide: the new page enters from below when the
+// target tab sits lower in the sidebar, and from above when it sits higher.
+const TAB_ENTER_PX = 40;
+const TAB_LEAVE_PX = 20;
+const TAB_EASE_OUT = 'cubic-bezier(0.1, 0.9, 0.2, 1)';
+const tabBtnList = Array.from(tabBtns);
+const reduceMotionQuery = matchMedia('(prefers-reduced-motion: reduce)');
+const panelAnims = new WeakMap();
+
+function cancelPanelAnim(panel) {
+  const anim = panelAnims.get(panel);
+  if (anim) {
+    anim.cancel();
+    panelAnims.delete(panel);
+  }
+}
+
+function playPanelAnim(panel, keyframes, options) {
+  cancelPanelAnim(panel);
+  const anim = panel.animate(keyframes, options);
+  panelAnims.set(panel, anim);
+  return anim;
+}
+
+function switchTab(btn) {
+  const currentBtn = document.querySelector('.tab-btn.active');
+  if (!btn || btn === currentBtn) return;
+
+  const prevPanel = document.querySelector('.tab-panel.active');
+  const nextPanel = document.getElementById(`tab-${btn.dataset.tab}`);
+  if (!nextPanel) return;
+
+  tabBtns.forEach((b) => b.classList.toggle('active', b === btn));
+  moveTabIndicator(btn);
+
+  // Drop leftovers from a previous, still-running transition.
+  tabPanels.forEach((p) => {
+    if (p !== prevPanel && p !== nextPanel) {
+      cancelPanelAnim(p);
+      p.classList.remove('active', 'leaving');
+    }
   });
+  nextPanel.classList.remove('leaving');
+  nextPanel.classList.add('active');
+  nextPanel.scrollTop = 0;
+
+  if (reduceMotionQuery.matches) {
+    cancelPanelAnim(nextPanel);
+    if (prevPanel && prevPanel !== nextPanel) {
+      cancelPanelAnim(prevPanel);
+      prevPanel.classList.remove('active', 'leaving');
+    }
+    return;
+  }
+
+  // +1 = moving down the sidebar (content rises from below), -1 = moving up.
+  const dir = tabBtnList.indexOf(btn) > tabBtnList.indexOf(currentBtn) ? 1 : -1;
+
+  if (prevPanel && prevPanel !== nextPanel) {
+    prevPanel.classList.remove('active');
+    prevPanel.classList.add('leaving');
+    playPanelAnim(
+      prevPanel,
+      [
+        { opacity: 1, transform: 'translateY(0)' },
+        { opacity: 0, transform: `translateY(${-dir * TAB_LEAVE_PX}px)` },
+      ],
+      { duration: 140, easing: 'cubic-bezier(0.7, 0, 1, 1)', fill: 'forwards' }
+    ).onfinish = () => {
+      cancelPanelAnim(prevPanel);
+      prevPanel.classList.remove('leaving');
+    };
+  }
+
+  playPanelAnim(
+    nextPanel,
+    [
+      { opacity: 0, transform: `translateY(${dir * TAB_ENTER_PX}px)` },
+      { opacity: 1, transform: 'translateY(0)' },
+    ],
+    { duration: 340, delay: 60, easing: TAB_EASE_OUT, fill: 'backwards' }
+  ).onfinish = () => cancelPanelAnim(nextPanel);
+}
+
+for (const btn of tabBtns) {
+  btn.addEventListener('click', () => switchTab(btn));
 }
 
 window.addEventListener('resize', () => {
   moveTabIndicator(document.querySelector('.tab-btn.active'));
 });
 requestAnimationFrame(() => moveTabIndicator(document.querySelector('.tab-btn.active')));
+
+// Collapsible sidebar: icons only, expands over the content on hover
+const appEl = document.querySelector('.app');
+const sidebar = document.querySelector('.topbar');
+const navToggleBtn = document.getElementById('navToggleBtn');
+
+function setSidebarCollapsed(collapsed) {
+  appEl.classList.toggle('nav-collapsed', collapsed);
+  navToggleBtn.setAttribute('aria-expanded', String(!collapsed));
+  localStorage.setItem('navCollapsed', String(collapsed));
+}
+
+setSidebarCollapsed(localStorage.getItem('navCollapsed') !== 'false');
+navToggleBtn.addEventListener('click', () => {
+  const collapse = !appEl.classList.contains('nav-collapsed');
+  setSidebarCollapsed(collapse);
+  // Stay collapsed until the pointer leaves, so the click has a visible result
+  sidebar.classList.toggle('hold', collapse);
+  navToggleBtn.blur();
+});
+sidebar.addEventListener('mouseleave', () => sidebar.classList.remove('hold'));
 
 function toggleSettings(open) {
   settingsModal.classList.toggle('open', open);

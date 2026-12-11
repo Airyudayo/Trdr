@@ -33,12 +33,16 @@ function parseCliArgs(argv) {
     encoder: 'auto',
     bgOpacity: 100,
     boardOpacity: 85,
+    bgmVolume: 1,
+    sfxVolume: 1,
+    engineSettings: null,
     countdown: true,
     profile: true,
     header: false,
     scoreboard: true,
     splitRounds: false,
     setupOnly: false,
+    json: false,
   };
 
   const positional = [];
@@ -54,6 +58,15 @@ function parseCliArgs(argv) {
     else if (a === '--encoder') opts.encoder = rest[++i] || 'auto';
     else if (a === '--bg-opacity') opts.bgOpacity = Number(rest[++i]);
     else if (a === '--board-opacity') opts.boardOpacity = Number(rest[++i]);
+    else if (a === '--bgm-volume') opts.bgmVolume = Number(rest[++i]);
+    else if (a === '--sfx-volume') opts.sfxVolume = Number(rest[++i]);
+    else if (a === '--engine-settings') {
+      try {
+        opts.engineSettings = JSON.parse(rest[++i] || '{}');
+      } catch {
+        opts.engineSettings = null;
+      }
+    }
     else if (a === '--no-countdown') opts.countdown = false;
     else if (a === '--countdown') opts.countdown = true;
     else if (a === '--no-profile') opts.profile = false;
@@ -63,6 +76,7 @@ function parseCliArgs(argv) {
     else if (a === '--header') opts.header = true;
     else if (a === '--split-rounds') opts.splitRounds = true;
     else if (a === '--setup') opts.setupOnly = true;
+    else if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
     else positional.push(a);
   }
@@ -103,14 +117,23 @@ Options:
   }
 
   const cacheDir = getCacheDir();
+  const emitJson = (obj) => {
+    if (opts.json) {
+      process.stdout.write(`@@JSON@@${JSON.stringify(obj)}\n`);
+    }
+  };
   if (opts.setupOnly) {
-    console.log(`Preparing TETR.IO client cache in ${cacheDir}...`);
+    if (!opts.json) console.log(`Preparing TETR.IO client cache in ${cacheDir}...`);
     await prepareClient({
       cacheDir,
       replayPath: opts.input,
-      onProgress: (p) => console.log(`[${Math.round((p.progress || 0) * 100)}%] ${p.stage}`),
+      onProgress: (p) => {
+        if (opts.json) emitJson({ type: 'progress', ...p });
+        else console.log(`[${Math.round((p.progress || 0) * 100)}%] ${p.stage}`);
+      },
     });
-    console.log('TETR.IO client setup complete.');
+    if (opts.json) emitJson({ type: 'setup-done', ready: true, cacheDir });
+    else console.log('TETR.IO client setup complete.');
     app.quit(0);
     return;
   }
@@ -130,12 +153,23 @@ Options:
     encoder: opts.encoder,
     bgOpacity: opts.bgOpacity,
     boardOpacity: opts.boardOpacity,
+    bgmVolume: opts.bgmVolume,
+    sfxVolume: opts.sfxVolume,
+    engineSettings: opts.engineSettings || undefined,
     countdown: opts.countdown,
     showProfile: opts.profile,
     showHeader: opts.header,
     showScoreboard: opts.scoreboard,
     splitRounds: opts.splitRounds,
     onProgress: (p) => {
+      if (opts.json) {
+        const now = Date.now();
+        if (now - lastLog > 120 || p.progress === 1 || p.encoder || p.previewDataUrl) {
+          lastLog = now;
+          emitJson({ type: 'progress', ...p });
+        }
+        return;
+      }
       const now = Date.now();
       if (now - lastLog > 400 || p.progress === 1) {
         lastLog = now;
@@ -146,10 +180,14 @@ Options:
     },
   });
 
-  console.log(`\nSaved: ${result.outputPath} (${result.frames} frames, ${result.durationSec.toFixed(2)}s, ${result.encoderMode})`);
-  if (result.roundFiles.length > 0) {
-    console.log(`Round clips (${result.roundFiles.length}):`);
-    for (const f of result.roundFiles) console.log(`  - ${f}`);
+  if (opts.json) {
+    emitJson({ type: 'done', ...result });
+  } else {
+    console.log(`\nSaved: ${result.outputPath} (${result.frames} frames, ${result.durationSec.toFixed(2)}s, ${result.encoderMode})`);
+    if (result.roundFiles.length > 0) {
+      console.log(`Round clips (${result.roundFiles.length}):`);
+      for (const f of result.roundFiles) console.log(`  - ${f}`);
+    }
   }
   app.quit(0);
 }
@@ -179,7 +217,11 @@ app.whenReady().then(async () => {
     try {
       await runCli(cliOpts);
     } catch (err) {
-      console.error('Error:', err.message);
+      if (cliOpts.json) {
+        process.stdout.write(`@@JSON@@${JSON.stringify({ type: 'error', message: err.message })}\n`);
+      } else {
+        console.error('Error:', err.message);
+      }
       app.exit(1);
     }
     return;
