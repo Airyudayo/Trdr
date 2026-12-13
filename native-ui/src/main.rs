@@ -291,7 +291,7 @@ fn handle_ipc_request(
             let mut stopped = false;
             if let Ok(mut guard) = active_child.lock() {
                 if let Some(child) = guard.as_mut() {
-                    let _ = child.kill();
+                    worker::kill_child_tree(child);
                     stopped = true;
                 }
             }
@@ -393,7 +393,7 @@ fn main() -> wry::Result<()> {
             } => {
                 if let Ok(mut guard) = child_on_exit.lock() {
                     if let Some(child) = guard.as_mut() {
-                        let _ = child.kill();
+                        worker::kill_child_tree(child);
                     }
                 }
                 *control_flow = ControlFlow::Exit;
@@ -443,7 +443,7 @@ fn main() -> wry::Result<()> {
                     "close" => {
                         if let Ok(mut guard) = child_on_exit.lock() {
                             if let Some(child) = guard.as_mut() {
-                                let _ = child.kill();
+                                worker::kill_child_tree(child);
                             }
                         }
                         *control_flow = ControlFlow::Exit;

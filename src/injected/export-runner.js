@@ -541,8 +541,10 @@ window.__runReplayExport = async function ({
 
       // Let microtasks settle deterministically and wait for any newly triggered BGM fetch/decode
       for (let s = 0; s < 2; s++) await Promise.resolve();
-      if (window.__offlineBgmJobs?.size) {
+      for (let pass = 0; pass < 3 && window.__offlineBgmJobs?.size; pass++) {
         await Promise.allSettled([...window.__offlineBgmJobs]);
+        try { native.audio?.BgmDynUpdate?.(); } catch {}
+        for (let s = 0; s < 2; s++) await Promise.resolve();
       }
 
       if (window.__zenithPres?._panelSoil?.darkover) {
@@ -1273,8 +1275,13 @@ window.__runReplayExport = async function ({
             const viewH = height - resultRoundsTop - footerH;
             const srcViewH = Math.round(viewH * natScale);
             const srcFH = Math.round(footerH * natScale);
+            const bodyMaxSrcY = Math.max(srcTop, nativeResultImg.height - srcFH);
+            const clampedSrcViewH = Math.max(0, Math.min(srcViewH, bodyMaxSrcY - (srcTop + srcScroll)));
+            const clampedDstViewH = Math.round(clampedSrcViewH / natScale);
             ctx.drawImage(nativeResultImg, 0, 0, nativeResultImg.width, srcTop, 0, 0, width, resultRoundsTop);
-            ctx.drawImage(nativeResultImg, 0, srcTop + srcScroll, nativeResultImg.width, srcViewH, 0, resultRoundsTop, width, viewH);
+            if (clampedDstViewH > 0) {
+              ctx.drawImage(nativeResultImg, 0, srcTop + srcScroll, nativeResultImg.width, clampedSrcViewH, 0, resultRoundsTop, width, clampedDstViewH);
+            }
             if (footerH > 0) {
               ctx.drawImage(nativeResultImg, 0, nativeResultImg.height - srcFH, nativeResultImg.width, srcFH, 0, height - footerH, width, footerH);
             }
@@ -1283,7 +1290,12 @@ window.__runReplayExport = async function ({
             const srcScroll = Math.round(scrollY * natScale);
             const srcViewH = Math.round(viewH * natScale);
             const srcFH = Math.round(footerH * natScale);
-            ctx.drawImage(nativeResultImg, 0, srcScroll, nativeResultImg.width, srcViewH, 0, 0, width, viewH);
+            const bodyMaxSrcY = Math.max(0, nativeResultImg.height - srcFH);
+            const clampedSrcViewH = Math.max(0, Math.min(srcViewH, bodyMaxSrcY - srcScroll));
+            const clampedDstViewH = Math.round(clampedSrcViewH / natScale);
+            if (clampedDstViewH > 0) {
+              ctx.drawImage(nativeResultImg, 0, srcScroll, nativeResultImg.width, clampedSrcViewH, 0, 0, width, clampedDstViewH);
+            }
             ctx.drawImage(nativeResultImg, 0, nativeResultImg.height - srcFH, nativeResultImg.width, srcFH, 0, height - footerH, width, footerH);
           } else {
             ctx.drawImage(nativeResultImg, 0, Math.round(scrollY * natScale), nativeResultImg.width, Math.round(height * natScale), 0, 0, width, height);

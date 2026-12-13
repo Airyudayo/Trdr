@@ -124,6 +124,22 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'BgmLoadFile:d,BgmPreloadDecoded:async t=>{await d(t);const buffers=window.__offlineDecodedBgm??=new Map;if(!buffers.has(t))buffers.set(t,await e.decodeAudioData(s.get(t).slice(0)))},BgmSetVolume:',
     'bgm_preload'
   );
+  replaceOne(
+    /async function (\w+)\((\w+),(\w+)\)\{if\(\2\.audioFiles\.has\(\3\)\)return;if\(\2\.currentlyLoading\.has\(\3\)\)return;/,
+    (m) => {
+      const [fn, a1, a2] = [m[1], m[2], m[3]];
+      return `function ${fn}(${a1},${a2}){const task=__offlineDynFetch(${a1},${a2}),jobs=window.__offlineBgmJobs??=new Set;jobs.add(task);task.then(()=>jobs.delete(task),()=>jobs.delete(task));return task}async function __offlineDynFetch(${a1},${a2}){if(${a1}.audioFiles.has(${a2}))return;if(${a1}.currentlyLoading.has(${a2}))return;`;
+    },
+    'bgm_dyn_fetch_wrap'
+  );
+  replaceOne(
+    /async function (\w+)\((\w+),(\w+)\)\{\2\.audioFiles\.has\(\3\)&&\(\2\.currentlyDecoding\.has\(\3\)\|\|\2\.audioBuffers\.has\(\3\)\|\|/,
+    (m) => {
+      const [fn, a1, a2] = [m[1], m[2], m[3]];
+      return `function ${fn}(${a1},${a2}){const task=__offlineDynDecode(${a1},${a2}),jobs=window.__offlineBgmJobs??=new Set;jobs.add(task);task.then(()=>jobs.delete(task),()=>jobs.delete(task));return task}async function __offlineDynDecode(${a1},${a2}){${a1}.audioFiles.has(${a2})&&(${a1}.currentlyDecoding.has(${a2})||${a1}.audioBuffers.has(${a2})||`;
+    },
+    'bgm_dyn_decode_wrap'
+  );
 
   // 8. Disable online multiplayer server connection
   replaceOne(
