@@ -203,15 +203,17 @@ window.__runReplayExport = async function ({
 
   const initWebCodecs = async () => {
     const reqEnc = String(encoder || 'auto').toLowerCase();
-    if (reqEnc === 'libx264' || reqEnc === 'cpu') return false;
+    if (reqEnc !== 'auto' && reqEnc !== 'webcodecs') return false; // explicit FFmpeg encoder chosen: skip WebCodecs
     if (typeof VideoEncoder !== 'function' || typeof VideoFrame !== 'function') return false;
 
     const pixelScale = (width * height) / (1920 * 1080);
     const fpsScale = fps / 60;
     const crfFactor = Math.pow(2, (18 - Number(crf || 18)) / 6);
     const targetBitrate = Math.round(Math.max(5_000_000, Math.min(30_000_000, 15_000_000 * pixelScale * fpsScale * crfFactor)));
-    const codecs = ['avc1.64002A', 'avc1.640028', 'avc1.4D402A', 'avc1.42E028'];
+    const codecs = ['avc1.640033', 'avc1.640034', 'avc1.64002A', 'avc1.640028', 'avc1.4D402A', 'avc1.42E028'];
 
+    // Hardware first, then Chromium's built-in software H.264 (no per-frame copies to FFmpeg)
+    for (const hwPref of ['prefer-hardware', 'no-preference'])
     for (const codec of codecs) {
       const cfg = {
         codec,
@@ -219,7 +221,7 @@ window.__runReplayExport = async function ({
         height,
         bitrate: targetBitrate,
         framerate: fps,
-        hardwareAcceleration: 'prefer-hardware',
+        hardwareAcceleration: hwPref,
         latencyMode: 'realtime',
         bitrateMode: 'variable',
         avc: { format: 'annexb' },

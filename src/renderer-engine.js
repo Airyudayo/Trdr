@@ -117,7 +117,7 @@ function probeEncoder(ffmpegPath, encoderName, crf, vaapiDevice) {
       '-pix_fmt',
       'rgba',
       '-s',
-      '128x128',
+      '256x256',
       '-r',
       '30',
       '-i',
@@ -143,12 +143,12 @@ function probeEncoder(ffmpegPath, encoderName, crf, vaapiDevice) {
         proc.kill('SIGKILL');
       } catch { }
       finish(false);
-    }, 2500);
+    }, 10000);
     proc.on('error', () => finish(false));
     proc.on('close', (code) => finish(code === 0));
     try {
       proc.stdin.on('error', () => { });
-      const frameBuf = Buffer.alloc(128 * 128 * 4);
+      const frameBuf = Buffer.alloc(256 * 256 * 4);
       for (let i = 0; i < 5; i++) {
         proc.stdin.write(frameBuf);
       }

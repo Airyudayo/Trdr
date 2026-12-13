@@ -9,6 +9,7 @@ const { renderReplay } = require('./renderer-engine');
 // Ensure WebGL & autoplay work reliably in headless/hidden render windows
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('force_high_performance_gpu');
 
 function getCacheDir() {
   return path.join(app.getPath('userData'), 'tetrio-client');

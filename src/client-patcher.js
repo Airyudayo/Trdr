@@ -240,6 +240,14 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'zenith_speedrun_stats'
   );
 
+  // 14. Fix B2B counter stuck at the surge position after a surge break.
+  replaceOne(
+    /update\((\w+),(\w+)\)\{if\(!this\.parent\.IsFullMode\(\)\)return;if\(!this\.text\)\{if\(!\["set","up","up_large","up_charged"\]\.includes\(\1\)\)return;if\(this\.create\(\2\),!this\.text\)return\}this\._anims\.forEach\(\((\w+)=>(\w+)\.stop\(\3,1\)\)\),this\._anims\.length=0;/,
+    (m) =>
+      `${m[0]}if(0===this._knownamt&&["set","up","up_large","up_charged"].includes(${m[1]})){if(this.delete(),this.create(${m[2]}),!this.text)return}`,
+    'b2b_stuck_surge_position'
+  );
+
   return source;
 }
 
