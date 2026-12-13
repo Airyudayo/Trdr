@@ -20,7 +20,6 @@ use wry::{DragDropEvent, WebViewBuilder};
 const INDEX_HTML: &[u8] = include_bytes!("../../src/ui/index.html");
 const STYLES_CSS: &[u8] = include_bytes!("../../src/ui/styles.css");
 const APP_JS: &[u8] = include_bytes!("../../src/ui/app.js");
-const PREVIEW_ENGINE_JS: &[u8] = include_bytes!("../../src/ui/preview-engine.js");
 
 const INIT_SCRIPT: &str = r#"
 (() => {
@@ -66,7 +65,6 @@ const INIT_SCRIPT: &str = r#"
     fetchReplayById: (replayId) => invoke('fetchReplayById', { replayId }),
     searchPlayerReplays: (username) => invoke('searchPlayerReplays', { username }),
     getPlayerMini: (userId) => invoke('getPlayerMini', { userId }),
-    previewRound: (filePath, roundIndex) => invoke('previewRound', { filePath, roundIndex }),
     startRender: (options) => invoke('startRender', { options }),
     stopRender: () => invoke('stopRender'),
     openFolder: (filePath) => invoke('openFolder', { filePath }),
@@ -326,7 +324,6 @@ fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
         "" | "index.html" => ("text/html; charset=utf-8", INDEX_HTML),
         "styles.css" => ("text/css; charset=utf-8", STYLES_CSS),
         "app.js" => ("application/javascript; charset=utf-8", APP_JS),
-        "preview-engine.js" => ("application/javascript; charset=utf-8", PREVIEW_ENGINE_JS),
         _ => ("text/plain", b"Not Found"),
     };
     let status = if mime == "text/plain" { 404 } else { 200 };

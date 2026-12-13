@@ -339,29 +339,6 @@ app.whenReady().then(async () => {
     };
   });
 
-  ipcMain.handle('app:preview-round', async (_ev, filePath, roundIndex) => {
-    const { execFile } = require('node:child_process');
-    const bridgePath = path.join(__dirname, 'preview_bridge.py');
-    return new Promise((resolve, reject) => {
-      execFile(
-        'python3',
-        [bridgePath, filePath, String(roundIndex || 0)],
-        { maxBuffer: 64 * 1024 * 1024 },
-        (err, stdout, stderr) => {
-          if (err) {
-            reject(new Error(stderr?.trim() || err.message));
-            return;
-          }
-          try {
-            resolve(JSON.parse(stdout));
-          } catch (parseErr) {
-            reject(new Error(`Invalid preview data: ${parseErr.message}`));
-          }
-        }
-      );
-    });
-  });
-
   let currentRenderAbort = null;
 
   ipcMain.handle('app:start-render', async (_ev, options) => {

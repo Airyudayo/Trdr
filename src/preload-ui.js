@@ -8,7 +8,6 @@ contextBridge.exposeInMainWorld('api', {
   pickAppearance: () => ipcRenderer.invoke('dialog:pick-appearance'),
   inspectReplay: (filePath) => ipcRenderer.invoke('app:inspect-replay', filePath),
   fetchReplayById: (replayId) => ipcRenderer.invoke('app:fetch-replay-by-id', replayId),
-  previewRound: (filePath, roundIndex) => ipcRenderer.invoke('app:preview-round', filePath, roundIndex),
   startRender: (options) => ipcRenderer.invoke('app:start-render', options),
   stopRender: () => ipcRenderer.invoke('app:stop-render'),
   openFolder: (filePath) => ipcRenderer.invoke('app:open-folder', filePath),

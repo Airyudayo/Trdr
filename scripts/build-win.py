@@ -67,7 +67,7 @@ def populate_electron_engine(
     app_dir = target_dir / "resources" / "app"
     app_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "package.json", app_dir / "package.json")
-    ignore_names = ["__pycache__", "*.pyc", "py_engine", "preview_bridge.py"]
+    ignore_names = ["__pycache__", "*.pyc"]
     if not include_ui:
         ignore_names.append("ui")
     shutil.copytree(
