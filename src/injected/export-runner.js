@@ -209,7 +209,7 @@ window.__runReplayExport = async function ({
     const pixelScale = (width * height) / (1920 * 1080);
     const fpsScale = fps / 60;
     const crfFactor = Math.pow(2, (18 - Number(crf || 18)) / 6);
-    const targetBitrate = Math.round(Math.max(10_000_000, Math.min(65_000_000, 40_000_000 * pixelScale * fpsScale * crfFactor)));
+    const targetBitrate = Math.round(Math.max(5_000_000, Math.min(30_000_000, 15_000_000 * pixelScale * fpsScale * crfFactor)));
     const codecs = ['avc1.64002A', 'avc1.640028', 'avc1.4D402A', 'avc1.42E028'];
 
     for (const codec of codecs) {
