@@ -119,6 +119,16 @@ def main() -> None:
         NATIVE_OUT_DIR.mkdir(parents=True, exist_ok=True)
         shutil.copy2(NATIVE_EXE, NATIVE_OUT_DIR / "Trdr.exe")
 
+        wv2_dll = next(
+            (ROOT / "native-ui" / "target" / "x86_64-pc-windows-gnu" / "release" / "build").glob(
+                "webview2-com-sys/*/out/x64/WebView2Loader.dll"
+            ),
+            None,
+        )
+        if not wv2_dll or not wv2_dll.is_file():
+            raise RuntimeError("Could not find x64 WebView2Loader.dll in target/build")
+        shutil.copy2(wv2_dll, NATIVE_OUT_DIR / "WebView2Loader.dll")
+
         renderer_dir = NATIVE_OUT_DIR / "renderer"
         renderer_dir.mkdir(parents=True, exist_ok=True)
         populate_electron_engine(
