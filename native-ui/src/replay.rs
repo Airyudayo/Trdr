@@ -25,7 +25,30 @@ pub fn get_cache_dir() -> PathBuf {
 }
 
 pub fn is_client_ready(cache_dir: &Path) -> bool {
-    cache_dir.join("manifest.json").is_file() && cache_dir.join("js").join("tetrio.js").is_file()
+    let manifest_path = cache_dir.join("manifest.json");
+    let Ok(raw) = fs::read_to_string(&manifest_path) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&raw) else {
+        return false;
+    };
+    let Some(game_key) = v.get("game").and_then(|g| g.as_str()) else {
+        return false;
+    };
+    let Some(entries) = v.get("entries").and_then(|e| e.as_object()) else {
+        return false;
+    };
+    if !entries.contains_key("GET https://tetr.io/") {
+        return false;
+    }
+    let Some(hash) = entries
+        .get(game_key)
+        .and_then(|e| e.get("hash"))
+        .and_then(|h| h.as_str())
+    else {
+        return false;
+    };
+    cache_dir.join("objects").join(hash).is_file()
 }
 
 pub fn inspect_replay(path: &Path) -> Result<ReplayInfo, String> {
@@ -249,5 +272,316 @@ pub fn fetch_replay_by_id(raw: &str, cache_dir: &Path) -> Result<(String, PathBu
     let downloads = dirs::download_dir().unwrap_or_else(|| PathBuf::from("."));
     let suggested = downloads.join(format!("{id}.mp4"));
     Ok((id, saved_path, suggested))
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerReplayEntry {
+    pub replay_id: String,
+    pub ts: String,
+    pub title: String,
+    pub subtitle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerSearchResult {
+    pub id: String,
+    pub username: String,
+    pub country: Option<String>,
+    pub avatar_revision: Option<u64>,
+    pub tr: Option<f64>,
+    pub rank: Option<String>,
+    pub standing: Option<i64>,
+    pub league: Vec<PlayerReplayEntry>,
+    pub zenith: Vec<PlayerReplayEntry>,
+    pub lines40: Vec<PlayerReplayEntry>,
+    pub blitz: Vec<PlayerReplayEntry>,
+}
+
+fn format_ms(ms: f64) -> String {
+    let total_sec = (ms / 1000.0).max(0.0);
+    let mins = (total_sec / 60.0).floor() as u64;
+    let secs = total_sec - (mins as f64) * 60.0;
+    format!("{mins}:{secs:06.3}")
+}
+
+fn fetch_mode_recent(user_id: &str, mode: &str, target_user: &str) -> Vec<PlayerReplayEntry> {
+    let url = format!("https://ch.tetr.io/api/users/{user_id}/records/{mode}/recent");
+    let Ok(resp) = ureq::get(&url)
+        .set("User-Agent", "tetrio-replay-renderer/0.3.1")
+        .timeout(Duration::from_secs(12))
+        .call()
+    else {
+        return Vec::new();
+    };
+    let Ok(text) = resp.into_string() else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(entries) = parsed
+        .get("data")
+        .and_then(|d| d.get("entries"))
+        .and_then(|e| e.as_array())
+    else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for e in entries {
+        let Some(rid) = e.get("replayid").and_then(|s| s.as_str()) else {
+            continue;
+        };
+        if rid.is_empty() {
+            continue;
+        }
+        let ts = e
+            .get("ts")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let (title, subtitle) = match mode {
+            "league" => {
+                let lb = e
+                    .get("results")
+                    .and_then(|r| r.get("leaderboard"))
+                    .and_then(|l| l.as_array());
+                if let Some(arr) = lb {
+                    if arr.len() >= 2 {
+                        let p1 = arr[0].get("username").and_then(|s| s.as_str()).unwrap_or("?").to_uppercase();
+                        let w1 = arr[0].get("wins").and_then(|n| n.as_u64()).unwrap_or(0);
+                        let p2 = arr[1].get("username").and_then(|s| s.as_str()).unwrap_or("?").to_uppercase();
+                        let w2 = arr[1].get("wins").and_then(|n| n.as_u64()).unwrap_or(0);
+                        let won = p1.eq_ignore_ascii_case(target_user);
+                        (
+                            format!("{p1}  {w1} - {w2}  {p2}"),
+                            if won { "Victory".to_string() } else { "Defeat".to_string() },
+                        )
+                    } else {
+                        ("Tetra League Match".to_string(), rid.to_string())
+                    }
+                } else {
+                    ("Tetra League Match".to_string(), rid.to_string())
+                }
+            }
+            "zenith" => {
+                let alt = e
+                    .get("results")
+                    .and_then(|r| r.get("stats"))
+                    .and_then(|s| s.get("zenith"))
+                    .and_then(|z| z.get("altitude"))
+                    .and_then(|n| n.as_f64())
+                    .unwrap_or(0.0);
+                let ft = e
+                    .get("results")
+                    .and_then(|r| r.get("stats"))
+                    .and_then(|s| s.get("finaltime"))
+                    .and_then(|n| n.as_f64())
+                    .unwrap_or(0.0);
+                (
+                    format!("{alt:.1} m"),
+                    format!("Time {}", format_ms(ft)),
+                )
+            }
+            "40l" => {
+                let ft = e
+                    .get("results")
+                    .and_then(|r| r.get("stats"))
+                    .and_then(|s| s.get("finaltime"))
+                    .and_then(|n| n.as_f64())
+                    .unwrap_or(0.0);
+                let pieces = e
+                    .get("results")
+                    .and_then(|r| r.get("stats"))
+                    .and_then(|s| s.get("piecesplaced"))
+                    .and_then(|n| n.as_u64())
+                    .unwrap_or(0);
+                (
+                    format_ms(ft),
+                    format!("{pieces} pieces"),
+                )
+            }
+            "blitz" => {
+                let score = e
+                    .get("results")
+                    .and_then(|r| r.get("stats"))
+                    .and_then(|s| s.get("score"))
+                    .and_then(|n| n.as_u64())
+                    .unwrap_or(0);
+                let lines = e
+                    .get("results")
+                    .and_then(|r| r.get("stats"))
+                    .and_then(|s| s.get("lines"))
+                    .and_then(|n| n.as_u64())
+                    .unwrap_or(0);
+                (
+                    format!("{score} pts"),
+                    format!("{lines} lines"),
+                )
+            }
+            _ => (rid.to_string(), mode.to_string()),
+        };
+
+        let detail = if mode == "league" {
+            Some(serde_json::json!({
+                "rounds": e.get("results").and_then(|r| r.get("rounds")),
+                "leaderboard": e.get("results").and_then(|r| r.get("leaderboard")),
+                "league": e.get("extras").and_then(|x| x.get("league")),
+            }))
+        } else {
+            None
+        };
+
+        out.push(PlayerReplayEntry {
+            replay_id: rid.to_string(),
+            ts,
+            title,
+            subtitle,
+            detail,
+        });
+    }
+    out
+}
+
+pub fn search_player_replays(raw_username: &str) -> Result<PlayerSearchResult, String> {
+    let uname = raw_username.trim().to_ascii_lowercase();
+    if uname.len() < 2 || uname.len() > 32 || !uname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return Err("Invalid username.".to_string());
+    }
+    let url = format!("https://ch.tetr.io/api/users/{uname}");
+    let resp = ureq::get(&url)
+        .set("User-Agent", "tetrio-replay-renderer/0.3.1")
+        .timeout(Duration::from_secs(12))
+        .call()
+        .map_err(|_| format!("Player \"{uname}\" not found."))?;
+    let text = resp
+        .into_string()
+        .map_err(|e| format!("Failed to read player data: {e}"))?;
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|_| "Invalid response from ch.tetr.io.".to_string())?;
+    if parsed.get("success").and_then(|s| s.as_bool()) != Some(true) {
+        return Err(format!("Player \"{uname}\" not found."));
+    }
+    let data = parsed
+        .get("data")
+        .ok_or_else(|| format!("Player \"{uname}\" not found."))?;
+    let user_id = data
+        .get("_id")
+        .and_then(|s| s.as_str())
+        .ok_or("Missing player ID.")?
+        .to_string();
+    let username = data
+        .get("username")
+        .and_then(|s| s.as_str())
+        .unwrap_or(&uname)
+        .to_string();
+    let country = data
+        .get("country")
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string());
+    let avatar_revision = data
+        .get("avatar_revision")
+        .and_then(|n| n.as_u64())
+        .filter(|v| *v > 0);
+    let tr = data
+        .get("league")
+        .and_then(|l| l.get("tr"))
+        .and_then(|n| n.as_f64())
+        .filter(|v| *v > 0.0);
+    let rank = data
+        .get("league")
+        .and_then(|l| l.get("rank"))
+        .and_then(|s| s.as_str())
+        .filter(|r| *r != "z" && !r.is_empty())
+        .map(|s| s.to_uppercase());
+
+    // Fetch league summary (TR, rank, global standing) and all 4 modes concurrently
+    let uid_lg = user_id.clone();
+    let t_summary = std::thread::spawn(move || -> (Option<f64>, Option<String>, Option<i64>) {
+        let url = format!("https://ch.tetr.io/api/users/{uid_lg}/summaries/league");
+        let Ok(resp) = ureq::get(&url)
+            .set("User-Agent", "tetrio-replay-renderer/0.3.1")
+            .timeout(Duration::from_secs(12))
+            .call()
+        else {
+            return (None, None, None);
+        };
+        let Ok(text) = resp.into_string() else {
+            return (None, None, None);
+        };
+        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+            return (None, None, None);
+        };
+        let Some(d) = v.get("data") else {
+            return (None, None, None);
+        };
+        let tr = d.get("tr").and_then(|n| n.as_f64()).filter(|x| *x > 0.0);
+        let rank = d
+            .get("rank")
+            .and_then(|s| s.as_str())
+            .filter(|r| *r != "z" && !r.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        let standing = d
+            .get("standing")
+            .and_then(|n| n.as_i64())
+            .filter(|s| *s > 0);
+        (tr, rank, standing)
+    });
+
+    let uid1 = user_id.clone();
+    let un1 = username.clone();
+    let t_league = std::thread::spawn(move || fetch_mode_recent(&uid1, "league", &un1));
+    let uid2 = user_id.clone();
+    let un2 = username.clone();
+    let t_zenith = std::thread::spawn(move || fetch_mode_recent(&uid2, "zenith", &un2));
+    let uid3 = user_id.clone();
+    let un3 = username.clone();
+    let t_40l = std::thread::spawn(move || fetch_mode_recent(&uid3, "40l", &un3));
+    let uid4 = user_id.clone();
+    let un4 = username.clone();
+    let t_blitz = std::thread::spawn(move || fetch_mode_recent(&uid4, "blitz", &un4));
+
+    let (sum_tr, sum_rank, sum_standing) = t_summary.join().unwrap_or((None, None, None));
+
+    Ok(PlayerSearchResult {
+        id: user_id,
+        username,
+        country,
+        avatar_revision,
+        tr: sum_tr.or(tr),
+        rank: sum_rank.or_else(|| rank.map(|r| r.to_ascii_lowercase())),
+        standing: sum_standing,
+        league: t_league.join().unwrap_or_default(),
+        zenith: t_zenith.join().unwrap_or_default(),
+        lines40: t_40l.join().unwrap_or_default(),
+        blitz: t_blitz.join().unwrap_or_default(),
+    })
+}
+
+pub fn get_player_mini(user_id: &str) -> Result<Value, String> {
+    let uid = user_id.trim();
+    if uid.is_empty() {
+        return Err("Missing user ID.".to_string());
+    }
+    let url = format!("https://ch.tetr.io/api/users/{uid}");
+    let resp = ureq::get(&url)
+        .set("User-Agent", "tetrio-replay-renderer/0.3.1")
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(|e| format!("Failed to fetch user: {e}"))?;
+    let text = resp.into_string().map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let d = v.get("data").ok_or("User not found.")?;
+    Ok(serde_json::json!({
+        "id": d.get("_id").and_then(|s| s.as_str()).unwrap_or(uid),
+        "username": d.get("username").and_then(|s| s.as_str()).unwrap_or(""),
+        "country": d.get("country").and_then(|s| s.as_str()),
+        "avatarRevision": d.get("avatar_revision").and_then(|n| n.as_u64()).filter(|x| *x > 0),
+    }))
 }
 

@@ -189,6 +189,7 @@ Options:
       for (const f of result.roundFiles) console.log(`  - ${f}`);
     }
   }
+  await new Promise((resolve) => process.stdout.write('', resolve));
   app.quit(0);
 }
 
@@ -211,9 +212,12 @@ function createMainWindow() {
   return win;
 }
 
+let isCliMode = false;
+
 app.whenReady().then(async () => {
   const cliOpts = parseCliArgs(process.argv);
   if (cliOpts) {
+    isCliMode = true;
     try {
       await runCli(cliOpts);
     } catch (err) {
@@ -393,6 +397,7 @@ app.on('will-quit', () => {
 });
 
 app.on('window-all-closed', () => {
+  if (isCliMode) return;
   if (process.platform !== 'darwin') app.quit();
 });
 

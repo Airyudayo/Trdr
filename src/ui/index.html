@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TETR.IO Replay Renderer</title>
+  <title>Trdr — TETR.IO Renderer</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
@@ -15,8 +15,8 @@
       <div class="brand">
         <div class="logo-dot"></div>
         <div>
-          <h1>TETR.IO Replay Renderer</h1>
-          <p class="subtitle">Native TETR.IO WebGL &amp; WebAudio Engine</p>
+          <h1>Trdr</h1>
+          <p class="subtitle">TETR.IO Replay-to-Video Renderer</p>
         </div>
       </div>
 
@@ -38,6 +38,54 @@
       </div>
     </header>
 
+    <!-- GLOBAL SEARCH REPLAY BAR & WINDOW HEADER -->
+    <div class="window-header">
+      <div class="search-bar-wrap">
+        <div class="search-bar">
+          <svg class="search-icon" aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input id="replayIdInput" type="text" placeholder="Search Replay: player username or Replay ID / URL..." autocomplete="off" />
+          <button id="clearSearchBtn" type="button" class="search-clear hidden" title="Clear" aria-label="Clear">✕</button>
+          <button id="fetchReplayBtn" type="button" class="btn btn-primary btn-sm">Search</button>
+        </div>
+
+        <div id="searchResultsPanel" class="search-panel">
+          <div class="search-panel-head">
+            <div class="search-player-info">
+              <img id="searchPlayerAvatar" class="search-avatar hidden" alt="" />
+              <strong id="searchPlayerName">-</strong>
+              <img id="searchPlayerFlag" class="search-flag hidden" alt="" />
+              <span id="searchPlayerRankWrap" class="search-rank hidden">
+                <img id="searchPlayerRankIcon" class="search-rank-icon" alt="" />
+                <span id="searchPlayerStanding"></span>
+              </span>
+              <span id="searchPlayerMeta" class="muted"></span>
+            </div>
+            <button id="closeSearchPanelBtn" type="button" class="icon-btn btn-sm" title="Close" aria-label="Close">✕</button>
+          </div>
+          <div class="search-tabs" role="tablist">
+            <div id="searchTabIndicator" class="search-tab-indicator"></div>
+            <button type="button" class="search-tab active" data-mode="league">Tetra League <span class="search-count" data-count="league">0</span></button>
+            <button type="button" class="search-tab" data-mode="zenith">Quick Play <span class="search-count" data-count="zenith">0</span></button>
+            <button type="button" class="search-tab" data-mode="lines40">40 Lines <span class="search-count" data-count="lines40">0</span></button>
+            <button type="button" class="search-tab" data-mode="blitz">Blitz <span class="search-count" data-count="blitz">0</span></button>
+          </div>
+          <div id="searchReplayList" class="search-list"></div>
+        </div>
+      </div>
+
+      <div id="windowControls" class="window-controls">
+        <button id="winMinBtn" type="button" class="win-btn" title="Minimize" aria-label="Minimize">
+          <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button id="winMaxBtn" type="button" class="win-btn" title="Maximize" aria-label="Maximize">
+          <svg viewBox="0 0 12 12" width="11" height="11" fill="none"><rect x="2.2" y="2.2" width="7.6" height="7.6" stroke="currentColor" stroke-width="1.2"/></svg>
+        </button>
+        <button id="winCloseBtn" type="button" class="win-btn win-close" title="Close" aria-label="Close">
+          <svg viewBox="0 0 12 12" width="11" height="11"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+    </div>
+
     <!-- TAB 1: RENDER -->
     <section id="tab-render" class="tab-panel active">
       <div class="grid">
@@ -48,14 +96,6 @@
               <p class="drop-title">Drag &amp; drop a <code>.ttr</code> or <code>.ttrm</code> file here</p>
               <p class="drop-sub">or</p>
               <button id="pickReplayBtn" class="btn btn-primary">Browse Replay</button>
-            </div>
-
-            <div class="field">
-              <label for="replayIdInput">Replay ID (or URL)</label>
-              <div class="input-row">
-                <input id="replayIdInput" type="text" placeholder="e.g. 6e4710799417 or https://tetr.io/#r:6e4710799417" />
-                <button id="fetchReplayBtn" type="button" class="btn btn-secondary">Load ID</button>
-              </div>
             </div>
 
             <div id="replayMeta" class="meta-box hidden">
@@ -372,6 +412,13 @@
           <option value="dark" selected>Dark</option>
           <option value="light">Light</option>
         </select>
+      </div>
+
+      <div class="field">
+        <label class="check">
+          <input id="disableBlurCheck" type="checkbox" />
+          <span>Disable Blur Effects</span>
+        </label>
       </div>
 
       <div class="field">

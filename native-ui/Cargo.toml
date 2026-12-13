@@ -1,7 +1,11 @@
 [package]
-name = "tetrio-replay-renderer-ui"
+name = "trdr"
 version = "0.3.1-pre"
 edition = "2021"
+
+[[bin]]
+name = "Trdr"
+path = "src/main.rs"
 
 [dependencies]
 dirs = "5"

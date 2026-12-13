@@ -3,6 +3,7 @@
 with Electron and ffmpeg.exe bundled (zero runtime dependencies on Windows).
 """
 
+import argparse
 import shutil
 import subprocess
 import urllib.request
@@ -14,6 +15,9 @@ CACHE_DIR = ROOT / ".build-cache"
 DIST_DIR = ROOT / "dist"
 OUT_DIR = DIST_DIR / "tetrio-replay-renderer-win32-x64"
 ZIP_OUT = DIST_DIR / "tetrio-replay-renderer-win32-x64.zip"
+NATIVE_OUT_DIR = DIST_DIR / "Trdr-win32-x64"
+NATIVE_ZIP_OUT = DIST_DIR / "Trdr-win32-x64.zip"
+NATIVE_EXE = ROOT / "native-ui" / "target" / "x86_64-pc-windows-gnu" / "release" / "Trdr.exe"
 
 ELECTRON_VERSION = "v43.8.13"
 ELECTRON_URL = f"https://github.com/electron/electron/releases/download/{ELECTRON_VERSION}/electron-{ELECTRON_VERSION}-win32-x64.zip"
@@ -32,42 +36,32 @@ def download(url: str, dest: Path) -> None:
     tmp.rename(dest)
 
 
-def main() -> None:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    DIST_DIR.mkdir(parents=True, exist_ok=True)
-
-    electron_zip = CACHE_DIR / f"electron-{ELECTRON_VERSION}-win32-x64.zip"
-    ffmpeg_zip = CACHE_DIR / "ffmpeg-win64-gpl.zip"
-
-    download(ELECTRON_URL, electron_zip)
-    download(FFMPEG_URL, ffmpeg_zip)
-
-    if OUT_DIR.exists():
-        shutil.rmtree(OUT_DIR)
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-
+def populate_electron_engine(target_dir: Path, electron_zip: Path, ffmpeg_zip: Path, include_ui: bool) -> None:
     print("[extract] Electron win32-x64...")
     with zipfile.ZipFile(electron_zip, "r") as zf:
-        zf.extractall(OUT_DIR)
+        zf.extractall(target_dir)
 
     # Rename electron.exe -> tetrio-replay-renderer.exe
-    electron_exe = OUT_DIR / "electron.exe"
-    target_exe = OUT_DIR / "tetrio-replay-renderer.exe"
+    electron_exe = target_dir / "electron.exe"
+    target_exe = target_dir / "tetrio-replay-renderer.exe"
     if electron_exe.exists():
         electron_exe.rename(target_exe)
 
     # Copy app source into resources/app/
-    app_dir = OUT_DIR / "resources" / "app"
+    app_dir = target_dir / "resources" / "app"
     app_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "package.json", app_dir / "package.json")
+    ignore_names = ["__pycache__", "*.pyc", "py_engine", "preview_bridge.py"]
+    if not include_ui:
+        ignore_names.append("ui")
     shutil.copytree(
         ROOT / "src",
         app_dir / "src",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "py_engine", "preview_bridge.py"),
+        ignore=shutil.ignore_patterns(*ignore_names),
     )
 
     # Extract ffmpeg.exe into resources/bin/ffmpeg.exe
-    bin_dir = OUT_DIR / "resources" / "bin"
+    bin_dir = target_dir / "resources" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     print("[extract] ffmpeg.exe...")
     with zipfile.ZipFile(ffmpeg_zip, "r") as zf:
@@ -77,6 +71,55 @@ def main() -> None:
         with zf.open(ffmpeg_member) as src, open(bin_dir / "ffmpeg.exe", "wb") as dst:
             shutil.copyfileobj(src, dst)
 
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--native", action="store_true", help="Build Trdr-win32-x64 with native UI as the only root .exe")
+    args = parser.parse_args()
+
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    DIST_DIR.mkdir(parents=True, exist_ok=True)
+
+    electron_zip = CACHE_DIR / f"electron-{ELECTRON_VERSION}-win32-x64.zip"
+    ffmpeg_zip = CACHE_DIR / "ffmpeg-win64-gpl.zip"
+
+    download(ELECTRON_URL, electron_zip)
+    download(FFMPEG_URL, ffmpeg_zip)
+
+    if args.native:
+        print("[build] Compiling Trdr.exe (native UI)...")
+        subprocess.run(
+            ["cargo", "build", "--release", "--target", "x86_64-pc-windows-gnu"],
+            cwd=str(ROOT / "native-ui"),
+            check=True,
+        )
+        if not NATIVE_EXE.is_file():
+            raise RuntimeError(f"Missing built binary: {NATIVE_EXE}")
+
+        if NATIVE_OUT_DIR.exists():
+            shutil.rmtree(NATIVE_OUT_DIR)
+        NATIVE_OUT_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(NATIVE_EXE, NATIVE_OUT_DIR / "Trdr.exe")
+
+        renderer_dir = NATIVE_OUT_DIR / "renderer"
+        renderer_dir.mkdir(parents=True, exist_ok=True)
+        populate_electron_engine(renderer_dir, electron_zip, ffmpeg_zip, include_ui=False)
+
+        if NATIVE_ZIP_OUT.exists():
+            NATIVE_ZIP_OUT.unlink()
+        print(f"[zip] Creating {NATIVE_ZIP_OUT.name}...")
+        shutil.make_archive(str(NATIVE_ZIP_OUT.with_suffix("")), "zip", root_dir=DIST_DIR, base_dir=NATIVE_OUT_DIR.name)
+
+        print(f"\nDone! Native Windows build ready:")
+        print(f"  EXE: {NATIVE_OUT_DIR / 'Trdr.exe'}")
+        print(f"  ZIP: {NATIVE_ZIP_OUT}")
+        return
+
+    if OUT_DIR.exists():
+        shutil.rmtree(OUT_DIR)
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    populate_electron_engine(OUT_DIR, electron_zip, ffmpeg_zip, include_ui=True)
+
     # Create portable zip archive
     if ZIP_OUT.exists():
         ZIP_OUT.unlink()
@@ -84,7 +127,7 @@ def main() -> None:
     shutil.make_archive(str(ZIP_OUT.with_suffix("")), "zip", root_dir=DIST_DIR, base_dir=OUT_DIR.name)
 
     print(f"\nDone! Windows build ready:")
-    print(f"  EXE: {target_exe}")
+    print(f"  EXE: {OUT_DIR / 'tetrio-replay-renderer.exe'}")
     print(f"  ZIP: {ZIP_OUT}")
 
 

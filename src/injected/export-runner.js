@@ -959,6 +959,9 @@ window.__runReplayExport = async function ({
     if (isFinalRound) {
       if (window.__zenithPres) {
         window.__zenithPres.primary = null;
+        if (window.__zenithPres.multiplex?.games) {
+          window.__zenithPres.multiplex.games.self = null;
+        }
         try {
           native.audio?.BgmDynSetParam?.('state', 0);
         } catch { }

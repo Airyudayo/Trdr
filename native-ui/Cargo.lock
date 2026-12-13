@@ -2932,19 +2932,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tetrio-replay-renderer-ui"
-version = "0.3.1-pre"
-dependencies = [
- "dirs",
- "rfd",
- "serde",
- "serde_json",
- "tao",
- "ureq",
- "wry",
-]
-
-[[package]]
 name = "thin-slice"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3123,6 +3110,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "trdr"
+version = "0.3.1-pre"
+dependencies = [
+ "dirs",
+ "rfd",
+ "serde",
+ "serde_json",
+ "tao",
+ "ureq",
+ "wry",
 ]
 
 [[package]]

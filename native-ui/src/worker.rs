@@ -306,6 +306,10 @@ fn run_cli_process<F>(
                 err_tail
             };
             emit(WorkerEvent::Error(msg));
+        } else {
+            emit(WorkerEvent::Error(
+                "Renderer process exited without reporting completion.".to_string(),
+            ));
         }
     }
 }

@@ -7,6 +7,7 @@ const settingsModal = document.getElementById('settingsModal');
 const closeSettingsBtn = document.getElementById('closeSettingsBtn');
 const doneSettingsBtn = document.getElementById('doneSettingsBtn');
 const themeSelect = document.getElementById('themeSelect');
+const disableBlurCheck = document.getElementById('disableBlurCheck');
 
 function moveTabIndicator(btn) {
   if (!btn || !tabIndicator) return;
@@ -21,8 +22,17 @@ function applyTheme(theme) {
   localStorage.setItem('appTheme', mode);
 }
 
+function applyDisableBlur(disabled) {
+  const on = Boolean(disabled);
+  document.documentElement.classList.toggle('no-blur', on);
+  if (disableBlurCheck) disableBlurCheck.checked = on;
+  localStorage.setItem('disableBlur', on ? '1' : '0');
+}
+
 applyTheme(localStorage.getItem('appTheme') || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'));
 themeSelect.addEventListener('change', () => applyTheme(themeSelect.value));
+applyDisableBlur(localStorage.getItem('disableBlur') === '1');
+disableBlurCheck?.addEventListener('change', () => applyDisableBlur(disableBlurCheck.checked));
 
 // Tab switching with a directional slide: the new page enters from below when the
 // target tab sits lower in the sidebar, and from above when it sits higher.
@@ -541,15 +551,549 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
   }
 }
 
-async function loadReplayById() {
-  const rawId = replayIdInput?.value.trim();
+const searchResultsPanel = document.getElementById('searchResultsPanel');
+const searchPlayerAvatar = document.getElementById('searchPlayerAvatar');
+const searchPlayerFlag = document.getElementById('searchPlayerFlag');
+const searchPlayerName = document.getElementById('searchPlayerName');
+const searchPlayerRankWrap = document.getElementById('searchPlayerRankWrap');
+const searchPlayerRankIcon = document.getElementById('searchPlayerRankIcon');
+const searchPlayerStanding = document.getElementById('searchPlayerStanding');
+const searchPlayerMeta = document.getElementById('searchPlayerMeta');
+const searchReplayList = document.getElementById('searchReplayList');
+const clearSearchBtn = document.getElementById('clearSearchBtn');
+const closeSearchPanelBtn = document.getElementById('closeSearchPanelBtn');
+const searchTabIndicator = document.getElementById('searchTabIndicator');
+const searchTabBtns = [...document.querySelectorAll('.search-tab')];
+const searchBarWrap = document.querySelector('.search-bar-wrap');
+
+let lastSearchResult = null;
+let activeSearchMode = 'league';
+let expandedLeagueReplayId = null;
+
+function fmtDecHtml(num, digits = 2) {
+  const n = Number(num);
+  if (!Number.isFinite(n)) return '-';
+  const s = n.toFixed(digits);
+  const dot = s.indexOf('.');
+  if (dot < 0) return s;
+  const intPart = Number(s.slice(0, dot)).toLocaleString();
+  return `${intPart}<span class="dec">${s.slice(dot)}</span>`;
+}
+
+function fmtRoundTime(ms) {
+  const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `:${String(s).padStart(2, '0')}`;
+}
+
+const defaultAvatarCache = new Map();
+
+function md5Hex(str) {
+  function cmn(q, a, b, x, s, t) {
+    a = (((a + q) | 0) + ((x + t) | 0)) | 0;
+    return (((a << s) | (a >>> (32 - s))) + b) | 0;
+  }
+  const ff = (a, b, c, d, x, s, t) => cmn((b & c) | (~b & d), a, b, x, s, t);
+  const gg = (a, b, c, d, x, s, t) => cmn((b & d) | (c & ~d), a, b, x, s, t);
+  const hh = (a, b, c, d, x, s, t) => cmn(b ^ c ^ d, a, b, x, s, t);
+  const ii = (a, b, c, d, x, s, t) => cmn(c ^ (b | ~d), a, b, x, s, t);
+  const bytes = new TextEncoder().encode(str);
+  const n = bytes.length;
+  const words = new Int32Array((((n + 8) >> 6) + 1) * 16);
+  for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << ((i % 4) * 8);
+  words[n >> 2] |= 0x80 << ((n % 4) * 8);
+  words[words.length - 2] = n * 8;
+  let a = 1732584193, b = -271733879, c = -1732584194, d = 271733878;
+  for (let i = 0; i < words.length; i += 16) {
+    const oa = a, ob = b, oc = c, od = d;
+    a = ff(a, b, c, d, words[i], 7, -680876936); d = ff(d, a, b, c, words[i + 1], 12, -389564586);
+    c = ff(c, d, a, b, words[i + 2], 17, 606105819); b = ff(b, c, d, a, words[i + 3], 22, -1044525330);
+    a = ff(a, b, c, d, words[i + 4], 7, -176418897); d = ff(d, a, b, c, words[i + 5], 12, 1200080426);
+    c = ff(c, d, a, b, words[i + 6], 17, -1473231341); b = ff(b, c, d, a, words[i + 7], 22, -45705983);
+    a = ff(a, b, c, d, words[i + 8], 7, 1770035416); d = ff(d, a, b, c, words[i + 9], 12, -1958414417);
+    c = ff(c, d, a, b, words[i + 10], 17, -42063); b = ff(b, c, d, a, words[i + 11], 22, -1990404162);
+    a = ff(a, b, c, d, words[i + 12], 7, 1804603682); d = ff(d, a, b, c, words[i + 13], 12, -40341101);
+    c = ff(c, d, a, b, words[i + 14], 17, -1502002290); b = ff(b, c, d, a, words[i + 15], 22, 1236535329);
+    a = gg(a, b, c, d, words[i + 1], 5, -165796510); d = gg(d, a, b, c, words[i + 6], 9, -1069501632);
+    c = gg(c, d, a, b, words[i + 11], 14, 643717713); b = gg(b, c, d, a, words[i], 20, -373897302);
+    a = gg(a, b, c, d, words[i + 5], 5, -701558691); d = gg(d, a, b, c, words[i + 10], 9, 38016083);
+    c = gg(c, d, a, b, words[i + 15], 14, -660478335); b = gg(b, c, d, a, words[i + 4], 20, -405537848);
+    a = gg(a, b, c, d, words[i + 9], 5, 568446438); d = gg(d, a, b, c, words[i + 14], 9, -1019803690);
+    c = gg(c, d, a, b, words[i + 3], 14, -187363961); b = gg(b, c, d, a, words[i + 8], 20, 1163531501);
+    a = gg(a, b, c, d, words[i + 13], 5, -1444681467); d = gg(d, a, b, c, words[i + 2], 9, -51403784);
+    c = gg(c, d, a, b, words[i + 7], 14, 1735328473); b = gg(b, c, d, a, words[i + 12], 20, -1926607734);
+    a = hh(a, b, c, d, words[i + 5], 4, -378558); d = hh(d, a, b, c, words[i + 8], 11, -2022574463);
+    c = hh(c, d, a, b, words[i + 11], 16, 1839030562); b = hh(b, c, d, a, words[i + 14], 23, -35309556);
+    a = hh(a, b, c, d, words[i + 1], 4, -1530992060); d = hh(d, a, b, c, words[i + 4], 11, 1272893353);
+    c = hh(c, d, a, b, words[i + 7], 16, -155497632); b = hh(b, c, d, a, words[i + 10], 23, -1094730640);
+    a = hh(a, b, c, d, words[i + 13], 4, 681279174); d = hh(d, a, b, c, words[i], 11, -358537222);
+    c = hh(c, d, a, b, words[i + 3], 16, -722521979); b = hh(b, c, d, a, words[i + 6], 23, 76029189);
+    a = hh(a, b, c, d, words[i + 9], 4, -640364487); d = hh(d, a, b, c, words[i + 12], 11, -421815835);
+    c = hh(c, d, a, b, words[i + 15], 16, 530742520); b = hh(b, c, d, a, words[i + 2], 23, -995338651);
+    a = ii(a, b, c, d, words[i], 6, -198630844); d = ii(d, a, b, c, words[i + 7], 10, 1126891415);
+    c = ii(c, d, a, b, words[i + 14], 15, -1416354905); b = ii(b, c, d, a, words[i + 5], 21, -57434055);
+    a = ii(a, b, c, d, words[i + 12], 6, 1700485571); d = ii(d, a, b, c, words[i + 3], 10, -1894986606);
+    c = ii(c, d, a, b, words[i + 10], 15, -1051523); b = ii(b, c, d, a, words[i + 1], 21, -2054922799);
+    a = ii(a, b, c, d, words[i + 8], 6, 1873313359); d = ii(d, a, b, c, words[i + 15], 10, -30611744);
+    c = ii(c, d, a, b, words[i + 6], 15, -1560198380); b = ii(b, c, d, a, words[i + 13], 21, 1309151649);
+    a = ii(a, b, c, d, words[i + 4], 6, -145523070); d = ii(d, a, b, c, words[i + 11], 10, -1120210379);
+    c = ii(c, d, a, b, words[i + 2], 15, 718787259); b = ii(b, c, d, a, words[i + 9], 21, -343485551);
+    a = (a + oa) | 0; b = (b + ob) | 0; c = (c + oc) | 0; d = (d + od) | 0;
+  }
+  return [a, b, c, d].map((w) =>
+    [0, 8, 16, 24].map((sh) => ((w >>> sh) & 0xff).toString(16).padStart(2, '0')).join('')
+  ).join('');
+}
+
+function tetrioDefaultAvatar(userId) {
+  const key = String(userId || '');
+  if (!key) return '';
+  if (defaultAvatarCache.has(key)) return defaultAvatarCache.get(key);
+  const hash = md5Hex(key);
+  let t = parseInt(hash.slice(-7), 16) / 268435455;
+  let s = 0.65, l = 0.48;
+  s *= l < 0.5 ? l : 1 - l;
+  l += s;
+  const k = (t *= 6) % 1 * (s * 2);
+  const arr = [l, l - k, l - s * 2, l - s * 2, l - s * 2 + k, l];
+  const r = Math.round(255 * arr[~~t % 6]);
+  const g = Math.round(255 * arr[(16 | t) % 6]);
+  const b = Math.round(255 * arr[(8 | t) % 6]);
+  const fg = `rgb(${r},${g},${b})`;
+  const cell = 42, margin = 45;
+  let rects = '';
+  for (let i = 0; i < 15; i++) {
+    if (parseInt(hash[i], 16) % 2 !== 0) continue;
+    if (i < 5) {
+      rects += `<rect x="${2 * cell + margin}" y="${i * cell + margin}" width="${cell}" height="${cell}"/>`;
+    } else if (i < 10) {
+      const y = (i - 5) * cell + margin;
+      rects += `<rect x="${cell + margin}" y="${y}" width="${cell}" height="${cell}"/><rect x="${3 * cell + margin}" y="${y}" width="${cell}" height="${cell}"/>`;
+    } else {
+      const y = (i - 10) * cell + margin;
+      rects += `<rect x="${margin}" y="${y}" width="${cell}" height="${cell}"/><rect x="${4 * cell + margin}" y="${y}" width="${cell}" height="${cell}"/>`;
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300" style="background-color:rgba(0,0,0,0.7843137254901961)"><g style="fill:${fg};stroke:${fg};stroke-width:0.15">${rects}</g></svg>`;
+  const uri = `data:image/svg+xml;base64,${btoa(svg)}`;
+  defaultAvatarCache.set(key, uri);
+  return uri;
+}
+
+function getPlayerAvatarSrc(id, avatarRevision) {
+  if (!id) return '';
+  if (avatarRevision) return `https://tetr.io/user-content/avatars/${encodeURIComponent(id)}.jpg?rv=${avatarRevision}`;
+  return tetrioDefaultAvatar(id);
+}
+
+function buildPlayerCardHtml(player, side, rid) {
+  const name = String(player.username || '?').toUpperCase();
+  const avatarSrc = getPlayerAvatarSrc(player.id, player.avatarRevision);
+  const avatarHtml = avatarSrc
+    ? `<img id="tlAvatar-${rid}-${side}" class="tl-player-avatar" src="${avatarSrc}" alt="" />`
+    : `<div id="tlAvatar-${rid}-${side}" class="tl-player-avatar placeholder">${name.slice(0, 1)}</div>`;
+  const flagHtml = player.country
+    ? `<img id="tlFlag-${rid}-${side}" class="tl-player-flag" src="https://tetr.io/res/flags/${String(player.country).toLowerCase()}.png" alt="" />`
+    : `<img id="tlFlag-${rid}-${side}" class="tl-player-flag hidden" alt="" />`;
+  const nameRow = `<div class="tl-player-name-row"><strong>${name}</strong>${flagHtml}</div>`;
+  return side === 1
+    ? `<div class="tl-player-card">${avatarHtml}${nameRow}</div>`
+    : `<div class="tl-player-card">${nameRow}${avatarHtml}</div>`;
+}
+
+function buildRatingDelta(before, after, invertGood = false, digits = 2, isRank = false) {
+  if (before == null || after == null) return `<td class="tl-delta flat">-</td>`;
+  if (isRank) {
+    const diff = Number(before) - Number(after);
+    if (diff === 0) return `<td class="tl-delta flat">—</td>`;
+    const cls = diff > 0 ? 'pos' : 'neg';
+    const arrow = diff > 0 ? '↗' : '↘';
+    return `<td class="tl-delta ${cls}">${arrow} ${Math.abs(diff).toLocaleString()}</td>`;
+  }
+  const diff = Number(after) - Number(before);
+  if (Math.abs(diff) < 1e-4) return `<td class="tl-delta flat">0</td>`;
+  const isGood = invertGood ? diff < 0 : diff > 0;
+  const cls = isGood ? 'pos' : 'neg';
+  const sign = diff > 0 ? '+' : '';
+  return `<td class="tl-delta ${cls}">${sign}${fmtDecHtml(diff, digits)}</td>`;
+}
+
+function fitLeagueDrawer(drawerBox) {
+  const body = drawerBox?.querySelector('.tl-body');
+  const grid = drawerBox?.querySelector('.tl-grid');
+  if (!body || !grid) return;
+  grid.style.transform = 'none';
+  body.style.height = 'auto';
+  let availW = body.clientWidth;
+  if (searchResultsPanel?.classList.contains('tl-expanded')) {
+    const targetPanelW = Math.min(920, window.innerWidth - 24);
+    const chrome = Math.max(0, searchResultsPanel.clientWidth - availW);
+    availW = Math.max(availW, targetPanelW - 2 - chrome);
+  }
+  const gridW = grid.scrollWidth;
+  const gridH = grid.scrollHeight;
+  if (availW > 0 && gridW > availW) {
+    const s = Math.max(0.4, availW / gridW);
+    grid.style.transform = `scale(${s})`;
+    body.style.height = `${Math.ceil(gridH * s)}px`;
+  }
+}
+
+function populateLeagueDrawer(item, drawerBox) {
+  const detail = item?.detail;
+  const rounds = Array.isArray(detail?.rounds) ? detail.rounds : [];
+  if (!detail || rounds.length === 0) return;
+
+  const lb = Array.isArray(detail.leaderboard) ? detail.leaderboard : [];
+  const searchedId = lastSearchResult?.id || '';
+  const p1Lb = lb.find((p) => p.id === searchedId) || lb[0] || {};
+  const p2Lb = lb.find((p) => p.id !== p1Lb.id) || lb[1] || {};
+  const p1 = {
+    id: p1Lb.id || searchedId,
+    username: p1Lb.username || lastSearchResult?.username || 'P1',
+    country: p1Lb.id === searchedId ? lastSearchResult?.country : null,
+    avatarRevision: p1Lb.id === searchedId ? lastSearchResult?.avatarRevision : null,
+  };
+  const p2 = {
+    id: p2Lb.id || '',
+    username: p2Lb.username || 'P2',
+    country: null,
+    avatarRevision: null,
+  };
+
+  const rRows = {
+    headerTop: ['<th>ROUND</th>'],
+    p1Sent: ['<td class="tl-lbl">SENT</td>'],
+    p1Vs: ['<td class="tl-lbl">VS</td>'],
+    p1Pps: ['<td class="tl-lbl">PPS</td>'],
+    p1Apm: ['<td class="tl-lbl">APM</td>'],
+    time: ['<td class="tl-lbl">TIME</td>'],
+    p2Apm: ['<td class="tl-lbl">APM</td>'],
+    p2Pps: ['<td class="tl-lbl">PPS</td>'],
+    p2Vs: ['<td class="tl-lbl">VS</td>'],
+    p2Sent: ['<td class="tl-lbl">SENT</td>'],
+    headerBot: ['<th>ROUND</th>'],
+  };
+
+  rounds.forEach((pair, idx) => {
+    const arr = Array.isArray(pair) ? pair : [];
+    const e1 = arr.find((e) => e.id === p1.id) || arr[0] || {};
+    const e2 = arr.find((e) => e.id === p2.id) || arr[1] || {};
+    const s1 = e1.stats || {};
+    const s2 = e2.stats || {};
+    const p1Won = Boolean(e1.alive && !e2.alive);
+    const c1 = p1Won ? 'win-p1' : 'loss-p1';
+    const c2 = !p1Won ? 'win-p2' : 'loss-p2';
+    const life = Math.max(Number(e1.lifetime) || 0, Number(e2.lifetime) || 0);
+
+    const g1 = Number(s1.garbagesent) || 0, g2 = Number(s2.garbagesent) || 0;
+    const v1 = Number(s1.vsscore) || 0, v2 = Number(s2.vsscore) || 0;
+    const pp1 = Number(s1.pps) || 0, pp2 = Number(s2.pps) || 0;
+    const a1 = Number(s1.apm) || 0, a2 = Number(s2.apm) || 0;
+
+    rRows.headerTop.push(`<th>${idx + 1}</th>`);
+    rRows.p1Sent.push(`<td class="tl-val ${c1}${g1 >= g2 ? ' hi' : ''}">${g1}</td>`);
+    rRows.p1Vs.push(`<td class="tl-val ${c1}${v1 >= v2 ? ' hi' : ''}">${fmtDecHtml(v1, 2)}</td>`);
+    rRows.p1Pps.push(`<td class="tl-val ${c1}${pp1 >= pp2 ? ' hi' : ''}">${fmtDecHtml(pp1, 2)}</td>`);
+    rRows.p1Apm.push(`<td class="tl-val ${c1}${a1 >= a2 ? ' hi' : ''}">${fmtDecHtml(a1, 2)}</td>`);
+    rRows.time.push(`<td class="tl-time ${p1Won ? 't-p1' : 't-p2'}">${fmtRoundTime(life)}</td>`);
+    rRows.p2Apm.push(`<td class="tl-val ${c2}${a2 >= a1 ? ' hi' : ''}">${fmtDecHtml(a2, 2)}</td>`);
+    rRows.p2Pps.push(`<td class="tl-val ${c2}${pp2 >= pp1 ? ' hi' : ''}">${fmtDecHtml(pp2, 2)}</td>`);
+    rRows.p2Vs.push(`<td class="tl-val ${c2}${v2 >= v1 ? ' hi' : ''}">${fmtDecHtml(v2, 2)}</td>`);
+    rRows.p2Sent.push(`<td class="tl-val ${c2}${g2 >= g1 ? ' hi' : ''}">${g2}</td>`);
+    rRows.headerBot.push(`<th>${idx + 1}</th>`);
+  });
+
+  const roundTableHtml = `<table class="tl-table">
+    <tr>${rRows.headerTop.join('')}</tr>
+    <tr>${rRows.p1Sent.join('')}</tr>
+    <tr>${rRows.p1Vs.join('')}</tr>
+    <tr>${rRows.p1Pps.join('')}</tr>
+    <tr>${rRows.p1Apm.join('')}</tr>
+    <tr>${rRows.time.join('')}</tr>
+    <tr>${rRows.p2Apm.join('')}</tr>
+    <tr>${rRows.p2Pps.join('')}</tr>
+    <tr>${rRows.p2Vs.join('')}</tr>
+    <tr>${rRows.p2Sent.join('')}</tr>
+    <tr>${rRows.headerBot.join('')}</tr>
+  </table>`;
+
+  const lgMap = detail.league || {};
+  const pair1 = Array.isArray(lgMap[p1.id]) ? lgMap[p1.id] : null;
+  const pair2 = Array.isArray(lgMap[p2.id]) ? lgMap[p2.id] : null;
+  const rankCell = (obj) => {
+    if (!obj) return '<td class="tl-val">-</td>';
+    const r = obj.rank && obj.rank !== 'z'
+      ? `<img class="tl-rating-icon" src="https://tetr.io/res/league-ranks/${String(obj.rank).toLowerCase()}.png" alt="" />`
+      : '';
+    const pl = obj.placement > 0 ? `#${Number(obj.placement).toLocaleString()}` : '-';
+    return `<td class="tl-val"><span class="tl-rating-cell">${r}${pl}</span></td>`;
+  };
+  let ratingTableHtml = '';
+  if (pair1 && pair2 && pair1.length >= 2 && pair2.length >= 2) {
+    const [b1, a1] = pair1;
+    const [b2, a2] = pair2;
+    ratingTableHtml = `<table class="tl-table">
+      <tr><th></th><th>BEFORE</th><th>AFTER</th><th></th></tr>
+      <tr><td class="tl-lbl">RANK</td>${rankCell(b1)}${rankCell(a1)}${buildRatingDelta(b1.placement, a1.placement, true, 0, true)}</tr>
+      <tr><td class="tl-lbl">RD</td><td class="tl-val">${fmtDecHtml(b1.rd, 2)}</td><td class="tl-val">${fmtDecHtml(a1.rd, 2)}</td>${buildRatingDelta(b1.rd, a1.rd, true, 2)}</tr>
+      <tr><td class="tl-lbl">GLICKO</td><td class="tl-val">${fmtDecHtml(b1.glicko, 2)}</td><td class="tl-val">${fmtDecHtml(a1.glicko, 2)}</td>${buildRatingDelta(b1.glicko, a1.glicko, false, 2)}</tr>
+      <tr><td class="tl-lbl">TR</td><td class="tl-val">${fmtDecHtml(b1.tr, 2)}</td><td class="tl-val">${fmtDecHtml(a1.tr, 2)}</td>${buildRatingDelta(b1.tr, a1.tr, false, 2)}</tr>
+      <tr class="tl-spacer"><td colspan="4"></td></tr>
+      <tr><td class="tl-lbl">TR</td><td class="tl-val">${fmtDecHtml(b2.tr, 2)}</td><td class="tl-val">${fmtDecHtml(a2.tr, 2)}</td>${buildRatingDelta(b2.tr, a2.tr, false, 2)}</tr>
+      <tr><td class="tl-lbl">GLICKO</td><td class="tl-val">${fmtDecHtml(b2.glicko, 2)}</td><td class="tl-val">${fmtDecHtml(a2.glicko, 2)}</td>${buildRatingDelta(b2.glicko, a2.glicko, false, 2)}</tr>
+      <tr><td class="tl-lbl">RD</td><td class="tl-val">${fmtDecHtml(b2.rd, 2)}</td><td class="tl-val">${fmtDecHtml(a2.rd, 2)}</td>${buildRatingDelta(b2.rd, a2.rd, true, 2)}</tr>
+      <tr><td class="tl-lbl">RANK</td>${rankCell(b2)}${rankCell(a2)}${buildRatingDelta(b2.placement, a2.placement, true, 0, true)}</tr>
+      <tr><th></th><th>BEFORE</th><th>AFTER</th><th></th></tr>
+    </table>`;
+  }
+
+  drawerBox.innerHTML = `
+    <div class="tl-body">
+      <div class="tl-grid">
+        <div class="tl-players">${buildPlayerCardHtml(p1, 1, item.replayId)}${buildPlayerCardHtml(p2, 2, item.replayId)}</div>
+        ${roundTableHtml}
+        ${ratingTableHtml}
+      </div>
+    </div>
+    <div class="tl-inline-footer">
+      <button type="button" class="btn btn-accent btn-sm tl-select-btn">Select</button>
+    </div>
+  `;
+
+  drawerBox.querySelector('.tl-select-btn')?.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    loadReplayById(item.replayId);
+  });
+
+  requestAnimationFrame(() => fitLeagueDrawer(drawerBox));
+
+  if (p2.id && typeof window.api.getPlayerMini === 'function') {
+    window.api.getPlayerMini(p2.id).then((mini) => {
+      if (!mini) return;
+      if (mini.country) {
+        const fl = document.getElementById(`tlFlag-${item.replayId}-2`);
+        if (fl) {
+          fl.src = `https://tetr.io/res/flags/${String(mini.country).toLowerCase()}.png`;
+          fl.classList.remove('hidden');
+        }
+      }
+      if (mini.id) {
+        const old = document.getElementById(`tlAvatar-${item.replayId}-2`);
+        const src = getPlayerAvatarSrc(mini.id, mini.avatarRevision);
+        if (old && src) {
+          if (old.tagName === 'IMG') {
+            old.src = src;
+          } else {
+            const img = document.createElement('img');
+            img.id = `tlAvatar-${item.replayId}-2`;
+            img.className = 'tl-player-avatar';
+            img.src = src;
+            old.replaceWith(img);
+          }
+        }
+      }
+    }).catch(() => {});
+  }
+}
+
+function updateSearchTabIndicator() {
+  if (!searchTabIndicator) return;
+  const active = searchTabBtns.find((b) => b.dataset.mode === activeSearchMode);
+  if (!active) return;
+  searchTabIndicator.style.width = `${active.offsetWidth}px`;
+  searchTabIndicator.style.transform = `translateX(${active.offsetLeft}px)`;
+}
+
+function isReplayUrlOrId(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  return (
+    /(?:^|[#/:\s])r:[a-zA-Z0-9_-]{6,32}/i.test(s) ||
+    /\/(?:replay|r)\/[a-zA-Z0-9_-]{6,32}/i.test(s) ||
+    /^https?:\/\//i.test(s)
+  );
+}
+
+function formatSearchDate(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function renderSearchReplayList() {
+  if (!searchReplayList || !lastSearchResult) return;
+  const items = Array.isArray(lastSearchResult[activeSearchMode]) ? lastSearchResult[activeSearchMode] : [];
+  expandedLeagueReplayId = null;
+  searchResultsPanel?.classList.remove('tl-expanded');
+  searchReplayList.innerHTML = '';
+  if (items.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'search-empty';
+    empty.textContent = 'No recent replays found for this mode.';
+    searchReplayList.appendChild(empty);
+    return;
+  }
+  items.forEach((item, idx) => {
+    const entryWrap = document.createElement('div');
+    entryWrap.className = 'search-entry';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'search-item';
+    btn.style.animationDelay = `${Math.min(idx, 10) * 18}ms`;
+    const main = document.createElement('div');
+    main.className = 'search-item-main';
+    const title = document.createElement('strong');
+    title.textContent = item.title || item.replayId;
+    const sub = document.createElement('small');
+    sub.textContent = item.subtitle || '';
+    main.append(title, sub);
+
+    const meta = document.createElement('div');
+    meta.className = 'search-item-meta';
+    const dateEl = document.createElement('span');
+    dateEl.textContent = formatSearchDate(item.ts);
+    const idEl = document.createElement('code');
+    idEl.textContent = item.replayId;
+    meta.append(dateEl, idEl);
+
+    btn.append(main, meta);
+
+    let drawer = null;
+    let drawerBox = null;
+    if (activeSearchMode === 'league' && item.detail?.rounds?.length) {
+      drawer = document.createElement('div');
+      drawer.className = 'tl-inline-drawer';
+      const inner = document.createElement('div');
+      inner.className = 'tl-inline-inner';
+      drawerBox = document.createElement('div');
+      drawerBox.className = 'tl-inline-box';
+      inner.appendChild(drawerBox);
+      drawer.appendChild(inner);
+    }
+
+    btn.addEventListener('click', () => {
+      if (!drawer || !drawerBox) {
+        loadReplayById(item.replayId);
+        return;
+      }
+      const isSame = expandedLeagueReplayId === item.replayId;
+      // Collapse any previously opened drawer
+      searchReplayList.querySelectorAll('.search-item.expanded').forEach((el) => el.classList.remove('expanded'));
+      searchReplayList.querySelectorAll('.tl-inline-drawer.open').forEach((el) => el.classList.remove('open'));
+      if (isSame) {
+        expandedLeagueReplayId = null;
+        searchResultsPanel?.classList.remove('tl-expanded');
+        requestAnimationFrame(updateSearchTabIndicator);
+        return;
+      }
+      expandedLeagueReplayId = item.replayId;
+      if (!drawerBox.dataset.built) {
+        drawerBox.dataset.built = '1';
+        populateLeagueDrawer(item, drawerBox);
+      }
+      btn.classList.add('expanded');
+      drawer.classList.add('open');
+      searchResultsPanel?.classList.add('tl-expanded');
+      fitLeagueDrawer(drawerBox);
+      const scrollEntryToTop = () => {
+        if (!searchReplayList) return;
+        const targetTop = Math.max(0, entryWrap.offsetTop - searchReplayList.offsetTop);
+        searchReplayList.scrollTo({ top: targetTop, behavior: 'smooth' });
+      };
+      requestAnimationFrame(() => {
+        updateSearchTabIndicator();
+        scrollEntryToTop();
+      });
+      const onDrawerEnd = (ev) => {
+        if (ev.propertyName !== 'grid-template-rows') return;
+        drawer.removeEventListener('transitionend', onDrawerEnd);
+        if (drawer.classList.contains('open')) scrollEntryToTop();
+      };
+      drawer.addEventListener('transitionend', onDrawerEnd);
+    });
+
+    entryWrap.appendChild(btn);
+    if (drawer) entryWrap.appendChild(drawer);
+    searchReplayList.appendChild(entryWrap);
+  });
+}
+
+function showSearchPanel(res) {
+  lastSearchResult = res;
+  if (searchPlayerName) searchPlayerName.textContent = res.username || '-';
+  if (searchPlayerAvatar) {
+    const src = getPlayerAvatarSrc(res.id, res.avatarRevision);
+    if (src) {
+      searchPlayerAvatar.src = src;
+      searchPlayerAvatar.classList.remove('hidden');
+    } else {
+      searchPlayerAvatar.removeAttribute('src');
+      searchPlayerAvatar.classList.add('hidden');
+    }
+  }
+  if (searchPlayerFlag) {
+    if (res.country) {
+      searchPlayerFlag.src = `https://tetr.io/res/flags/${String(res.country).toLowerCase()}.png`;
+      searchPlayerFlag.title = String(res.country).toUpperCase();
+      searchPlayerFlag.classList.remove('hidden');
+    } else {
+      searchPlayerFlag.removeAttribute('src');
+      searchPlayerFlag.classList.add('hidden');
+    }
+  }
+  if (searchPlayerRankWrap && searchPlayerRankIcon && searchPlayerStanding) {
+    if (res.rank || res.standing > 0) {
+      if (res.rank) {
+        searchPlayerRankIcon.src = `https://tetr.io/res/league-ranks/${String(res.rank).toLowerCase()}.png`;
+        searchPlayerRankIcon.title = String(res.rank).toUpperCase();
+        searchPlayerRankIcon.classList.remove('hidden');
+      } else {
+        searchPlayerRankIcon.classList.add('hidden');
+      }
+      searchPlayerStanding.textContent = res.standing > 0 ? `#${Number(res.standing).toLocaleString()}` : '';
+      searchPlayerRankWrap.classList.remove('hidden');
+    } else {
+      searchPlayerRankWrap.classList.add('hidden');
+    }
+  }
+  if (searchPlayerMeta) {
+    const parts = [];
+    if (res.tr) parts.push(`${Math.round(res.tr).toLocaleString()} TR`);
+    searchPlayerMeta.textContent = parts.join(' • ');
+  }
+  for (const mode of ['league', 'zenith', 'lines40', 'blitz']) {
+    const el = document.querySelector(`.search-count[data-count="${mode}"]`);
+    if (el) el.textContent = String((res[mode] || []).length);
+  }
+  // Pick first non-empty mode if current is empty
+  if (!((res[activeSearchMode] || []).length > 0)) {
+    const firstNonEmpty = ['league', 'zenith', 'lines40', 'blitz'].find((m) => (res[m] || []).length > 0);
+    if (firstNonEmpty) activeSearchMode = firstNonEmpty;
+  }
+  for (const tb of searchTabBtns) {
+    tb.classList.toggle('active', tb.dataset.mode === activeSearchMode);
+  }
+  renderSearchReplayList();
+  searchResultsPanel?.classList.add('open');
+  requestAnimationFrame(updateSearchTabIndicator);
+}
+
+async function loadReplayById(overrideId = null) {
+  const rawId = String(overrideId ?? replayIdInput?.value ?? '').trim();
   if (!rawId || busy) return;
-  fetchReplayBtn.disabled = true;
-  statusText.textContent = 'Downloading replay...';
+  if (fetchReplayBtn) fetchReplayBtn.disabled = true;
+  statusText.textContent = `Downloading replay ${rawId}...`;
+  searchResultsPanel?.classList.remove('open');
   try {
     const res = await window.api.fetchReplayById(rawId);
     outputAutoGenerated = true;
     await loadReplayFile(res.path, res.suggestedOutputPath);
+    const renderTabBtn = document.querySelector('.tab-btn[data-tab="render"]');
+    renderTabBtn?.click();
   } catch (err) {
     statusText.textContent = `Error downloading replay: ${err.message}`;
   } finally {
@@ -557,12 +1101,71 @@ async function loadReplayById() {
   }
 }
 
-fetchReplayBtn?.addEventListener('click', loadReplayById);
-replayIdInput?.addEventListener('input', updateButtons);
+async function handleSearchReplay() {
+  const raw = replayIdInput?.value.trim();
+  if (!raw || busy) return;
+  if (isReplayUrlOrId(raw)) {
+    await loadReplayById(raw);
+    return;
+  }
+  if (typeof window.api.searchPlayerReplays !== 'function') {
+    await loadReplayById(raw);
+    return;
+  }
+  if (fetchReplayBtn) fetchReplayBtn.disabled = true;
+  statusText.textContent = `Searching player "${raw}"...`;
+  try {
+    const res = await window.api.searchPlayerReplays(raw);
+    showSearchPanel(res);
+    statusText.textContent = `Found replays for ${res.username}.`;
+  } catch (err) {
+    statusText.textContent = `Search failed: ${err.message}`;
+    searchResultsPanel?.classList.remove('open');
+  } finally {
+    updateButtons();
+  }
+}
+
+searchTabBtns.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activeSearchMode = btn.dataset.mode || 'league';
+    searchTabBtns.forEach((b) => b.classList.toggle('active', b === btn));
+    updateSearchTabIndicator();
+    renderSearchReplayList();
+  });
+});
+
+closeSearchPanelBtn?.addEventListener('click', () => searchResultsPanel?.classList.remove('open'));
+clearSearchBtn?.addEventListener('click', () => {
+  if (replayIdInput) replayIdInput.value = '';
+  clearSearchBtn.classList.add('hidden');
+  searchResultsPanel?.classList.remove('open');
+  updateButtons();
+});
+
+fetchReplayBtn?.addEventListener('click', handleSearchReplay);
+replayIdInput?.addEventListener('input', () => {
+  clearSearchBtn?.classList.toggle('hidden', !replayIdInput.value.trim());
+  updateButtons();
+});
 replayIdInput?.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     e.preventDefault();
-    loadReplayById();
+    handleSearchReplay();
+  } else if (e.key === 'Escape') {
+    searchResultsPanel?.classList.remove('open');
+  }
+});
+document.addEventListener('click', (e) => {
+  if (searchBarWrap && !searchBarWrap.contains(e.target)) {
+    searchResultsPanel?.classList.remove('open');
+  }
+});
+window.addEventListener('resize', () => {
+  if (searchResultsPanel?.classList.contains('open')) {
+    updateSearchTabIndicator();
+    const openBox = searchReplayList?.querySelector('.tl-inline-drawer.open .tl-inline-box');
+    if (openBox) fitLeagueDrawer(openBox);
   }
 });
 
@@ -725,3 +1328,25 @@ openFolderBtn.addEventListener('click', () => {
 
 refreshClientStatus();
 updateButtons();
+
+// Frameless window drag region & _ □ × controls (native UI)
+const windowControls = document.getElementById('windowControls');
+if (typeof window.api?.windowAction === 'function') {
+  document.getElementById('winMinBtn')?.addEventListener('click', () => window.api.windowAction('minimize'));
+  document.getElementById('winMaxBtn')?.addEventListener('click', () => window.api.windowAction('maximize'));
+  document.getElementById('winCloseBtn')?.addEventListener('click', () => window.api.windowAction('close'));
+  const dragTargets = document.querySelectorAll('.window-header, .topbar');
+  for (const el of dragTargets) {
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('button, input, select, a, label, .search-bar, .search-panel')) return;
+      window.api.windowAction('drag');
+    });
+    el.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, input, select, a, label, .search-bar, .search-panel')) return;
+      window.api.windowAction('maximize');
+    });
+  }
+} else {
+  windowControls?.classList.add('hidden');
+}

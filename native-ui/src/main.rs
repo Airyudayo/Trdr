@@ -64,10 +64,13 @@ const INIT_SCRIPT: &str = r#"
     pickAppearance: () => invoke('pickAppearance'),
     inspectReplay: (filePath) => invoke('inspectReplay', { filePath }),
     fetchReplayById: (replayId) => invoke('fetchReplayById', { replayId }),
+    searchPlayerReplays: (username) => invoke('searchPlayerReplays', { username }),
+    getPlayerMini: (userId) => invoke('getPlayerMini', { userId }),
     previewRound: (filePath, roundIndex) => invoke('previewRound', { filePath, roundIndex }),
     startRender: (options) => invoke('startRender', { options }),
     stopRender: () => invoke('stopRender'),
     openFolder: (filePath) => invoke('openFolder', { filePath }),
+    windowAction: (action) => invoke('windowAction', { action }),
     onProgress: (cb) => {
       progressListeners.add(cb);
       return () => progressListeners.delete(cb);
@@ -86,6 +89,7 @@ enum UserEvent {
     },
     Progress(Value),
     FileDrop(String),
+    WindowAction(String),
 }
 
 fn send_resolve(proxy: &EventLoopProxy<UserEvent>, id: u64, ok: bool, payload: Value) {
@@ -201,6 +205,28 @@ fn handle_ipc_request(
                 }
             });
         }
+        "searchPlayerReplays" => {
+            let username = args
+                .get("username")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            std::thread::spawn(move || match replay::search_player_replays(&username) {
+                Ok(res) => send_resolve(&proxy, id, true, serde_json::to_value(res).unwrap_or(Value::Null)),
+                Err(err) => send_resolve(&proxy, id, false, Value::String(err)),
+            });
+        }
+        "getPlayerMini" => {
+            let user_id = args
+                .get("userId")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            std::thread::spawn(move || match replay::get_player_mini(&user_id) {
+                Ok(res) => send_resolve(&proxy, id, true, res),
+                Err(err) => send_resolve(&proxy, id, false, Value::String(err)),
+            });
+        }
         "setupClient" => {
             let replay_path = args
                 .get("replayPath")
@@ -278,6 +304,15 @@ fn handle_ipc_request(
             }
             send_resolve(&proxy, id, true, Value::Null);
         }
+        "windowAction" => {
+            let action = args
+                .get("action")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let _ = proxy.send_event(UserEvent::WindowAction(action));
+            send_resolve(&proxy, id, true, Value::Null);
+        }
         _ => {
             send_resolve(&proxy, id, false, Value::String(format!("Unknown IPC method: {method}")));
         }
@@ -306,7 +341,8 @@ fn main() -> wry::Result<()> {
     let proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
-        .with_title("TETR.IO Replay Renderer")
+        .with_title("Trdr — TETR.IO Renderer")
+        .with_decorations(false)
         .with_inner_size(LogicalSize::new(920.0, 760.0))
         .with_min_inner_size(LogicalSize::new(760.0, 620.0))
         .build(&event_loop)
@@ -396,6 +432,26 @@ fn main() -> wry::Result<()> {
                     );
                     let _ = webview.evaluate_script(&js);
                 }
+                UserEvent::WindowAction(action) => match action.as_str() {
+                    "drag" => {
+                        let _ = window.drag_window();
+                    }
+                    "minimize" => {
+                        window.set_minimized(true);
+                    }
+                    "maximize" => {
+                        window.set_maximized(!window.is_maximized());
+                    }
+                    "close" => {
+                        if let Ok(mut guard) = child_on_exit.lock() {
+                            if let Some(child) = guard.as_mut() {
+                                let _ = child.kill();
+                            }
+                        }
+                        *control_flow = ControlFlow::Exit;
+                    }
+                    _ => {}
+                },
             },
             _ => {}
         }

@@ -210,11 +210,19 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
       replaceOne(
         soloEndRe,
         (m) =>
-          `${m[1]}(window.__zenithPres?(${audioVar}.BgmDynSetParam("state",0),(window.__zenithPres.primary=null)):${m[2]})${m[3]}`,
+          `${m[1]}(window.__zenithPres?(${audioVar}.BgmDynSetParam("state",0),(window.__zenithPres.primary=null),(window.__zenithPres.multiplex?.games&&(window.__zenithPres.multiplex.games.self=null))):${m[2]})${m[3]}`,
         'zenith_replay_end'
       );
     }
   }
+
+  // 13. Ensure getZenithStats().speedrun.splits always exists for Zenith speedrun mode replays
+  replaceOne(
+    /getZenithStats:\(\)=>([a-zA-Z_$][\w$]*),/,
+    (m) =>
+      `getZenithStats:()=>((${m[1]}||(${m[1]}={})),${m[1]}.speedrun||(${m[1]}.speedrun={splits:{pb:[0,0,0,0,0,0,0,0,0],gold:[0,0,0,0,0,0,0,0,0]}}),${m[1]}),`,
+    'zenith_speedrun_stats'
+  );
 
   return source;
 }
