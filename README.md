@@ -14,7 +14,7 @@ By utilizing the original WebGL/PixiJS and WebAudio engines, Trdr aims to preser
 - **Customizable Rendering** — Configure resolution, frame rate, graphics quality, and other rendering options.
 - **Round Selection** — Render all rounds or select specific rounds to include in the output.
 - **Visual Customization** — Adjust background and board opacity.
-- **Custom Skins** — Supports `.ttc` configuration files or `.tpse` skin packs.
+- **Custom Skins** — Supports `.ttc` configuration files or `.tpse` skin packs.(Buggy, not working for now)
 - **Countdown** — Includes an optional 3-2-1 countdown before gameplay begins.
 - **Offline Rendering** — TETR.IO resources are downloaded and cached during initial setup, allowing subsequent renders to work offline.
 
