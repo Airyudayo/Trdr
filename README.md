@@ -35,7 +35,7 @@ By utilizing the original WebGL/PixiJS and WebAudio engines, Trdr aims to preser
 
 1. Download the latest Windows ZIP package from [Releases](https://github.com/Airyudayo/tetrio-replay-renderer/releases).
 2. Extract the downloaded archive.
-3. Run `start.exe`.
+3. Run `trdr.exe`.
 
 ### **Linux**
 
