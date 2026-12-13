@@ -37,30 +37,19 @@ By utilizing the original WebGL/PixiJS and WebAudio engines, Trdr aims to preser
 2. Extract the downloaded archive.
 3. Run `trdr.exe`.
 
-### **Linux**
+### Linux
 
-1. **Clone the repository:**
+1. Download the latest `.AppImage` package from [Releases](https://github.com/Airyudayo/Trdr/releases).
+2. Make the AppImage executable:
 
    ```bash
-   git clone https://github.com/Airyudayo/tetrio-replay-renderer.git
+   chmod +x Trdr-*.AppImage
    ```
 
-2. **Navigate to the project directory:**
+3. Run the application:
 
    ```bash
-   cd tetrio-replay-renderer
-   ```
-
-3. **Make the startup script executable:**
-
-   ```bash
-   chmod +x start.sh
-   ```
-
-4. **Start the application:**
-
-   ```bash
-   ./start.sh
+   ./Trdr-*.AppImage
    ```
 
 ---
