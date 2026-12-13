@@ -36,7 +36,8 @@ function parseCliArgs(argv) {
     bgmVolume: 1,
     sfxVolume: 1,
     engineSettings: null,
-    countdown: true,
+    countdown: false,
+    firstRoundCountdown: true,
     profile: true,
     header: false,
     scoreboard: true,
@@ -69,6 +70,8 @@ function parseCliArgs(argv) {
     }
     else if (a === '--no-countdown') opts.countdown = false;
     else if (a === '--countdown') opts.countdown = true;
+    else if (a === '--no-first-countdown') opts.firstRoundCountdown = false;
+    else if (a === '--first-countdown') opts.firstRoundCountdown = true;
     else if (a === '--no-profile') opts.profile = false;
     else if (a === '--profile') opts.profile = true;
     else if (a === '--no-scoreboard') opts.scoreboard = false;
@@ -89,7 +92,7 @@ function parseCliArgs(argv) {
 async function runCli(opts) {
   if (opts.help || (!opts.setupOnly && !opts.input)) {
     console.log(`
-TETR.IO Replay Renderer (uses TETR.IO engine with replay UI removed)
+Trdr — TETR.IO Renderer (uses TETR.IO engine with replay UI removed)
 
 Usage:
   ./render.sh <input.ttr|input.ttrm> [output.mp4] [options]
@@ -157,6 +160,7 @@ Options:
     sfxVolume: opts.sfxVolume,
     engineSettings: opts.engineSettings || undefined,
     countdown: opts.countdown,
+    firstRoundCountdown: opts.firstRoundCountdown,
     showProfile: opts.profile,
     showHeader: opts.header,
     showScoreboard: opts.scoreboard,
@@ -200,7 +204,7 @@ function createMainWindow() {
     minWidth: 760,
     minHeight: 640,
     backgroundColor: '#0e1015',
-    title: 'TETR.IO Replay Renderer',
+    title: 'Trdr — TETR.IO Renderer',
     webPreferences: {
       preload: path.join(__dirname, 'preload-ui.js'),
       contextIsolation: true,

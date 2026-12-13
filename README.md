@@ -1,6 +1,6 @@
-# TETR.IO Replay Renderer
+# Trdr
 
-Render TETR.IO replays (`.ttr` and `.ttrm`) to `.mp4` using **TETR.IO's native WebGL/PixiJS and WebAudio engine** for authentic TETR.IO visual and audio quality, with TETR.IO's replay tool UI (`#replaytools`, chat, notifications, tooltips) completely removed.
+Trdr (TETR.IO Renderer) is a customizable replay-to-video renderer for TETR.IO. It converts `.ttr` and `.ttrm` replay files into high-quality `.mp4` videos using TETR.IO's native rendering and audio engines.
 
 Inspired by [ttrm2mp4](https://github.com/bulletpikachu/ttrm2mp4), bringing TETR.IO replay rendering with native visual and audio fidelity.
 
@@ -16,7 +16,7 @@ Inspired by [ttrm2mp4](https://github.com/bulletpikachu/ttrm2mp4), bringing TETR
 ### Windows
 1. Download the latest **Windows ZIP** from the [Releases](https://github.com/Airyudayo/tetrio-replay-renderer/releases) page.
 2. Extract the ZIP archive to your preferred directory.
-3. Run `tetrio-replay-renderer.exe` to launch the application.
+3. Run `Trdr.exe` to launch the application.
 
 ### Linux
 1. Clone the repository:
@@ -39,7 +39,7 @@ Inspired by [ttrm2mp4](https://github.com/bulletpikachu/ttrm2mp4), bringing TETR
 
 **Launch the application:**
 
-- **Windows:** Run `tetrio-replay-renderer.exe`.
+- **Windows:** Run `Trdr.exe`.
 - **Linux:** Run `./start.sh`.
 
 1. Click **Setup / Update Engine** on first use to download and cache the TETR.IO client.

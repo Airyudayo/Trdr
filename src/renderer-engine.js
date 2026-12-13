@@ -4,22 +4,26 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { BrowserWindow, session, ipcMain } = require('electron');
-const { installOfflineClientProtocol, hasPreparedClient, prepareClient } = require('./client-cache');
+const { installOfflineClientProtocol, hasPreparedClient, prepareClient, ensureFfmpeg } = require('./client-cache');
 const { HIDE_REPLAY_UI_CSS } = require('./client-patcher');
 const { readReplay, readAppearanceFile, parseRoundSelection } = require('./replay');
 
-function getFfmpegPath() {
+function getFfmpegPath(cacheDir = null) {
   const binName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
   if (process.resourcesPath) {
     const bundled = path.join(process.resourcesPath, 'bin', binName);
     if (fs.existsSync(bundled)) return bundled;
   }
+  if (cacheDir) {
+    const userBin = path.join(path.dirname(path.resolve(cacheDir)), 'bin', binName);
+    if (fs.existsSync(userBin)) return userBin;
+  }
   return 'ffmpeg';
 }
 
-function runFfmpeg(args) {
+function runFfmpeg(args, cacheDir = null) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(getFfmpegPath(), args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const proc = spawn(getFfmpegPath(cacheDir), args, { stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = '';
     proc.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
@@ -205,7 +209,8 @@ async function renderReplay({
   bgmVolume = 1,
   sfxVolume = 1,
   engineSettings = null,
-  countdown = true,
+  countdown = false,
+  firstRoundCountdown = true,
   showProfile = true,
   showHeader = false,
   showScoreboard = true,
@@ -218,6 +223,7 @@ async function renderReplay({
   const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
   const countdownAllowed = !isZenith;
   const effectiveCountdown = countdownAllowed ? Boolean(countdown) : false;
+  const effectiveFirstRoundCountdown = countdownAllowed ? Boolean(firstRoundCountdown) : false;
   const effectiveScoreboard = !parsed.singleplayer && Boolean(showScoreboard);
   const appearance = appearancePath ? await readAppearanceFile(appearancePath) : null;
   const selectedRounds = parseRoundSelection(roundsSpec, parsed.roundCount);
@@ -226,6 +232,7 @@ async function renderReplay({
     onProgress({ stage: 'First-time setup: downloading TETR.IO client...', progress: 0.02 });
     await prepareClient({ cacheDir, replayPath, onProgress });
   }
+  await ensureFfmpeg(cacheDir, onProgress);
 
   const absOutput = path.resolve(outputPath);
   const outDir = path.dirname(absOutput);
@@ -239,7 +246,7 @@ async function renderReplay({
   let encoderMode = 'ffmpeg-pipe';
   const audioStream = fs.createWriteStream(rawAudioPath);
 
-  const ffmpegPath = getFfmpegPath();
+  const ffmpegPath = getFfmpegPath(cacheDir);
   let resolvedEncoder = null;
   let videoProc = null;
   let videoStderr = '';
@@ -643,6 +650,7 @@ async function renderReplay({
         bgmVolume: Number(bgmVolume),
         sfxVolume: Number(sfxVolume),
         countdown: effectiveCountdown,
+        firstRoundCountdown: effectiveFirstRoundCountdown,
         showProfile: Boolean(showProfile),
         encoder,
         crf,
@@ -688,9 +696,9 @@ async function renderReplay({
         '-movflags',
         '+faststart',
         absOutput,
-      ]);
+      ], cacheDir);
     } else {
-      await runFfmpeg(['-y', '-i', videoOnlyMkv, '-c:v', 'copy', '-movflags', '+faststart', absOutput]);
+      await runFfmpeg(['-y', '-i', videoOnlyMkv, '-c:v', 'copy', '-movflags', '+faststart', absOutput], cacheDir);
     }
 
     const roundFiles = [];
@@ -716,7 +724,7 @@ async function renderReplay({
           '-movflags',
           '+faststart',
           clipPath,
-        ]);
+        ], cacheDir);
         roundFiles.push(clipPath);
       }
     }

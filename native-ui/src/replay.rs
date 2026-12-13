@@ -21,7 +21,7 @@ pub fn get_cache_dir() -> PathBuf {
     let base = dirs::config_dir()
         .or_else(dirs::data_dir)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("tetrio-replay-renderer").join("tetrio-client")
+    base.join("trdr").join("tetrio-client")
 }
 
 pub fn is_client_ready(cache_dir: &Path) -> bool {
@@ -311,7 +311,7 @@ fn format_ms(ms: f64) -> String {
 fn fetch_mode_recent(user_id: &str, mode: &str, target_user: &str) -> Vec<PlayerReplayEntry> {
     let url = format!("https://ch.tetr.io/api/users/{user_id}/records/{mode}/recent");
     let Ok(resp) = ureq::get(&url)
-        .set("User-Agent", "tetrio-replay-renderer/0.3.1")
+        .set("User-Agent", "Trdr/0.4.0")
         .timeout(Duration::from_secs(12))
         .call()
     else {
@@ -455,7 +455,7 @@ pub fn search_player_replays(raw_username: &str) -> Result<PlayerSearchResult, S
     }
     let url = format!("https://ch.tetr.io/api/users/{uname}");
     let resp = ureq::get(&url)
-        .set("User-Agent", "tetrio-replay-renderer/0.3.1")
+        .set("User-Agent", "Trdr/0.4.0")
         .timeout(Duration::from_secs(12))
         .call()
         .map_err(|_| format!("Player \"{uname}\" not found."))?;
@@ -505,7 +505,7 @@ pub fn search_player_replays(raw_username: &str) -> Result<PlayerSearchResult, S
     let t_summary = std::thread::spawn(move || -> (Option<f64>, Option<String>, Option<i64>) {
         let url = format!("https://ch.tetr.io/api/users/{uid_lg}/summaries/league");
         let Ok(resp) = ureq::get(&url)
-            .set("User-Agent", "tetrio-replay-renderer/0.3.1")
+            .set("User-Agent", "Trdr/0.4.0")
             .timeout(Duration::from_secs(12))
             .call()
         else {
@@ -570,7 +570,7 @@ pub fn get_player_mini(user_id: &str) -> Result<Value, String> {
     }
     let url = format!("https://ch.tetr.io/api/users/{uid}");
     let resp = ureq::get(&url)
-        .set("User-Agent", "tetrio-replay-renderer/0.3.1")
+        .set("User-Agent", "Trdr/0.4.0")
         .timeout(Duration::from_secs(10))
         .call()
         .map_err(|e| format!("Failed to fetch user: {e}"))?;

@@ -17,12 +17,13 @@ window.__runReplayExport = async function ({
   bgOpacity = 100,
   bgmVolume = 1,
   sfxVolume = 1,
-  countdown = true,
+  countdown = false,
+  firstRoundCountdown = true,
   showProfile = true,
   encoder = 'auto',
   crf = 18,
 }) {
-  window.__enableReplayCountdown = Boolean(countdown);
+  window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
   const bridge = window.__rendererBridge;
 
   // 1. Wait for TETR.IO engine (__native), preload, & entry screen
@@ -444,6 +445,7 @@ window.__runReplayExport = async function ({
 
   for (let rIdx = 0; rIdx < targetRounds.length; rIdx++) {
     const roundNum = targetRounds[rIdx];
+    window.__enableReplayCountdown = isZenith ? false : (Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0));
 
     if (!singleplayer) {
       let roundBtn = null;

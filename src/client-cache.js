@@ -1,6 +1,8 @@
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { BrowserWindow, session, net } = require('electron');
 const { patchTetrioClient } = require('./client-patcher');
 const { readReplay } = require('./replay');
@@ -244,6 +246,7 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
     if (hadOld) {
       await fs.rm(backup, { recursive: true, force: true }).catch(() => {});
     }
+    await ensureFfmpeg(absCache, onProgress);
 
     onProgress({ stage: 'TETR.IO client ready!', progress: 1, files: filesCount, bytes: bytesDownloaded });
     return manifest;
@@ -489,10 +492,80 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
   return manifest;
 }
 
+function extractMemberFromZip(zipBuf, suffix) {
+  let eocd = -1;
+  for (let i = zipBuf.length - 22; i >= Math.max(0, zipBuf.length - 65557); i--) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd === -1) throw new Error('Invalid FFmpeg zip archive');
+  const cdOffset = zipBuf.readUInt32LE(eocd + 16);
+  const totalEntries = zipBuf.readUInt16LE(eocd + 10);
+  let pos = cdOffset;
+  for (let i = 0; i < totalEntries; i++) {
+    if (zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
+    const method = zipBuf.readUInt16LE(pos + 10);
+    const compSize = zipBuf.readUInt32LE(pos + 20);
+    const nameLen = zipBuf.readUInt16LE(pos + 28);
+    const extraLen = zipBuf.readUInt16LE(pos + 30);
+    const commentLen = zipBuf.readUInt16LE(pos + 32);
+    const localHeaderOff = zipBuf.readUInt32LE(pos + 42);
+    const name = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+    if (name.endsWith(suffix)) {
+      const lNameLen = zipBuf.readUInt16LE(localHeaderOff + 26);
+      const lExtraLen = zipBuf.readUInt16LE(localHeaderOff + 28);
+      const dataStart = localHeaderOff + 30 + lNameLen + lExtraLen;
+      const compData = zipBuf.subarray(dataStart, dataStart + compSize);
+      if (method === 0) return Buffer.from(compData);
+      if (method === 8) return zlib.inflateRawSync(compData);
+      throw new Error(`Unsupported zip compression method: ${method}`);
+    }
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+  throw new Error(`Could not find ${suffix} in FFmpeg archive`);
+}
+
+async function ensureFfmpeg(cacheDir, onProgress = () => {}) {
+  if (process.platform !== 'win32') return null;
+  if (process.resourcesPath) {
+    const bundled = path.join(process.resourcesPath, 'bin', 'ffmpeg.exe');
+    if (fsSync.existsSync(bundled)) return bundled;
+  }
+  const userBin = path.join(path.dirname(path.resolve(cacheDir)), 'bin', 'ffmpeg.exe');
+  if (fsSync.existsSync(userBin)) return userBin;
+
+  await fs.mkdir(path.dirname(userBin), { recursive: true });
+  onProgress({ stage: 'Downloading FFmpeg (first-time setup)...', progress: 0.92 });
+  const urls = [
+    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
+    'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
+  ];
+  let lastErr = null;
+  for (const url of urls) {
+    try {
+      const res = await net.fetch(url, { bypassCustomProtocolHandlers: true });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const zipBuf = Buffer.from(await res.arrayBuffer());
+      onProgress({ stage: 'Extracting ffmpeg.exe...', progress: 0.96 });
+      const exeBuf = extractMemberFromZip(zipBuf, '/bin/ffmpeg.exe');
+      const tmp = `${userBin}.part`;
+      await fs.writeFile(tmp, exeBuf);
+      await fs.rename(tmp, userBin);
+      return userBin;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw new Error(`Failed to download ffmpeg.exe: ${lastErr?.message || 'unknown error'}`);
+}
+
 module.exports = {
   hasPreparedClient,
   validatePreparedClient,
   prepareClient,
+  ensureFfmpeg,
   installOfflineClientProtocol,
 };
 

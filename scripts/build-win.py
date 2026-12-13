@@ -36,14 +36,30 @@ def download(url: str, dest: Path) -> None:
     tmp.rename(dest)
 
 
-def populate_electron_engine(target_dir: Path, electron_zip: Path, ffmpeg_zip: Path, include_ui: bool) -> None:
+def populate_electron_engine(
+    target_dir: Path,
+    electron_zip: Path,
+    ffmpeg_zip: Path | None,
+    include_ui: bool,
+    include_ffmpeg: bool = True,
+) -> None:
     print("[extract] Electron win32-x64...")
     with zipfile.ZipFile(electron_zip, "r") as zf:
         zf.extractall(target_dir)
 
-    # Rename electron.exe -> tetrio-replay-renderer.exe
+    # Trim non-English Chromium locales (~46 MB) and license dump (~20 MB)
+    locales_dir = target_dir / "locales"
+    if locales_dir.is_dir():
+        for pak in locales_dir.iterdir():
+            if pak.name != "en-US.pak":
+                pak.unlink()
+    licenses_html = target_dir / "LICENSES.chromium.html"
+    if licenses_html.exists():
+        licenses_html.unlink()
+
+    # Rename electron.exe -> trdr-engine.exe (or Trdr.exe for standalone Electron)
     electron_exe = target_dir / "electron.exe"
-    target_exe = target_dir / "tetrio-replay-renderer.exe"
+    target_exe = target_dir / ("Trdr.exe" if include_ui else "trdr-engine.exe")
     if electron_exe.exists():
         electron_exe.rename(target_exe)
 
@@ -60,16 +76,17 @@ def populate_electron_engine(target_dir: Path, electron_zip: Path, ffmpeg_zip: P
         ignore=shutil.ignore_patterns(*ignore_names),
     )
 
-    # Extract ffmpeg.exe into resources/bin/ffmpeg.exe
-    bin_dir = target_dir / "resources" / "bin"
-    bin_dir.mkdir(parents=True, exist_ok=True)
-    print("[extract] ffmpeg.exe...")
-    with zipfile.ZipFile(ffmpeg_zip, "r") as zf:
-        ffmpeg_member = next((m for m in zf.namelist() if m.endswith("/bin/ffmpeg.exe")), None)
-        if not ffmpeg_member:
-            raise RuntimeError("Could not find bin/ffmpeg.exe in FFmpeg archive")
-        with zf.open(ffmpeg_member) as src, open(bin_dir / "ffmpeg.exe", "wb") as dst:
-            shutil.copyfileobj(src, dst)
+    if include_ffmpeg and ffmpeg_zip is not None:
+        # Extract ffmpeg.exe into resources/bin/ffmpeg.exe
+        bin_dir = target_dir / "resources" / "bin"
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        print("[extract] ffmpeg.exe...")
+        with zipfile.ZipFile(ffmpeg_zip, "r") as zf:
+            ffmpeg_member = next((m for m in zf.namelist() if m.endswith("/bin/ffmpeg.exe")), None)
+            if not ffmpeg_member:
+                raise RuntimeError("Could not find bin/ffmpeg.exe in FFmpeg archive")
+            with zf.open(ffmpeg_member) as src, open(bin_dir / "ffmpeg.exe", "wb") as dst:
+                shutil.copyfileobj(src, dst)
 
 
 def main() -> None:
@@ -84,7 +101,8 @@ def main() -> None:
     ffmpeg_zip = CACHE_DIR / "ffmpeg-win64-gpl.zip"
 
     download(ELECTRON_URL, electron_zip)
-    download(FFMPEG_URL, ffmpeg_zip)
+    if not args.native:
+        download(FFMPEG_URL, ffmpeg_zip)
 
     if args.native:
         print("[build] Compiling Trdr.exe (native UI)...")
@@ -103,7 +121,13 @@ def main() -> None:
 
         renderer_dir = NATIVE_OUT_DIR / "renderer"
         renderer_dir.mkdir(parents=True, exist_ok=True)
-        populate_electron_engine(renderer_dir, electron_zip, ffmpeg_zip, include_ui=False)
+        populate_electron_engine(
+            renderer_dir,
+            electron_zip,
+            None,
+            include_ui=False,
+            include_ffmpeg=False,
+        )
 
         if NATIVE_ZIP_OUT.exists():
             NATIVE_ZIP_OUT.unlink()

@@ -32,6 +32,7 @@ pub struct RenderJob {
     pub sfx_volume: f32,
     pub engine_settings: Value,
     pub countdown: bool,
+    pub first_round_countdown: bool,
     pub show_profile: bool,
     pub show_scoreboard: bool,
     pub show_header: bool,
@@ -49,12 +50,14 @@ pub fn find_cli_command() -> Result<(String, Vec<String>, Option<PathBuf>), Stri
     if let Some(dir) = &exe_dir {
         #[cfg(target_os = "windows")]
         let candidates = [
+            dir.join("renderer").join("trdr-engine.exe"),
             dir.join("renderer").join("tetrio-replay-renderer.exe"),
             dir.join("tetrio-replay-renderer-engine.exe"),
             dir.join("tetrio-replay-renderer.exe"),
         ];
         #[cfg(not(target_os = "windows"))]
         let candidates = [
+            dir.join("renderer").join("trdr-engine"),
             dir.join("renderer").join("tetrio-replay-renderer"),
             dir.join("tetrio-replay-renderer-engine"),
         ];
@@ -190,6 +193,7 @@ pub fn spawn_render<F>(
         args.push("--engine-settings".to_string());
         args.push(job.engine_settings.to_string());
         args.push(if job.countdown { "--countdown" } else { "--no-countdown" }.to_string());
+        args.push(if job.first_round_countdown { "--first-countdown" } else { "--no-first-countdown" }.to_string());
         args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());
         args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
         if job.show_header {
@@ -319,9 +323,27 @@ pub fn open_folder_containing(path: &Path) {
     #[cfg(target_os = "linux")]
     let _ = Command::new("xdg-open").arg(target).spawn();
     #[cfg(target_os = "windows")]
-    let _ = Command::new("explorer")
-        .arg(format!("/select,{}", path.display()))
-        .spawn();
+    {
+        let mut win_path = path.to_string_lossy().replace('/', "\\");
+        if let Some(stripped) = win_path.strip_prefix("\\\\?\\") {
+            win_path = stripped.to_string();
+        }
+        if path.exists() {
+            let _ = Command::new("explorer")
+                .arg("/select,")
+                .arg(&win_path)
+                .spawn();
+        } else {
+            let mut win_dir = target.to_string_lossy().replace('/', "\\");
+            if let Some(stripped) = win_dir.strip_prefix("\\\\?\\") {
+                win_dir = stripped.to_string();
+            }
+            let _ = Command::new("explorer").arg(&win_dir).spawn();
+        }
+    }
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg("-R").arg(path).spawn();
+    {
+        let _ = target;
+        let _ = Command::new("open").arg("-R").arg(path).spawn();
+    }
 }

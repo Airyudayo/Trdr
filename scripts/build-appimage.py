@@ -3,6 +3,7 @@
 with Electron and static ffmpeg bundled (zero runtime dependencies).
 """
 
+import argparse
 import json
 import os
 import shutil
@@ -21,7 +22,7 @@ APPDIR = DIST_DIR / "AppDir"
 
 PKG = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))
 VERSION = PKG.get("version", "1.0.0")
-APPIMAGE_OUT = DIST_DIR / f"tetrio-replay-renderer-{VERSION}-x86_64.AppImage"
+APPIMAGE_OUT = DIST_DIR / f"Trdr-{VERSION}-x86_64.AppImage"
 
 ELECTRON_VERSION = "v43.8.13"
 ELECTRON_URL = f"https://github.com/electron/electron/releases/download/{ELECTRON_VERSION}/electron-{ELECTRON_VERSION}-linux-x64.zip"
@@ -81,6 +82,10 @@ def write_png_icon(dest: Path, size: int = 256) -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--native", action="store_true", help="Bundle native Rust UI (Trdr) as AppRun entrypoint")
+    args = parser.parse_args()
+
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     DIST_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -92,32 +97,58 @@ def main() -> None:
     download(FFMPEG_URL, ffmpeg_tar)
     download(APPIMAGETOOL_URL, appimagetool, executable=True)
 
+    if args.native:
+        print("[build] Compiling Trdr (native UI)...")
+        subprocess.run(["cargo", "build", "--release"], cwd=str(ROOT / "native-ui"), check=True)
+
     if APPDIR.exists():
         shutil.rmtree(APPDIR)
-    lib_dir = APPDIR / "usr" / "lib" / "tetrio-replay-renderer"
+    lib_dir = APPDIR / "usr" / "lib" / "trdr"
     lib_dir.mkdir(parents=True, exist_ok=True)
 
-    print("[extract] Electron linux-x64...")
-    subprocess.run(["unzip", "-q", str(electron_zip), "-d", str(lib_dir)], check=True)
+    engine_dir = (lib_dir / "renderer") if args.native else lib_dir
+    engine_dir.mkdir(parents=True, exist_ok=True)
 
-    electron_bin = lib_dir / "electron"
-    target_bin = lib_dir / "tetrio-replay-renderer"
+    print("[extract] Electron linux-x64...")
+    subprocess.run(["unzip", "-q", str(electron_zip), "-d", str(engine_dir)], check=True)
+
+    # Trim non-English locales & license dump
+    locales_dir = engine_dir / "locales"
+    if locales_dir.is_dir():
+        for pak in locales_dir.iterdir():
+            if pak.name != "en-US.pak":
+                pak.unlink()
+    licenses_html = engine_dir / "LICENSES.chromium.html"
+    if licenses_html.exists():
+        licenses_html.unlink()
+
+    electron_bin = engine_dir / "electron"
+    target_bin = engine_dir / ("trdr-engine" if args.native else "trdr")
     if electron_bin.exists():
         electron_bin.rename(target_bin)
     target_bin.chmod(target_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
+    if args.native:
+        native_bin = ROOT / "native-ui" / "target" / "release" / "Trdr"
+        dest_native = lib_dir / "Trdr"
+        shutil.copy2(native_bin, dest_native)
+        dest_native.chmod(dest_native.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
     # Copy app source into resources/app/
-    app_dir = lib_dir / "resources" / "app"
+    app_dir = engine_dir / "resources" / "app"
     app_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "package.json", app_dir / "package.json")
+    ignore_names = ["__pycache__", "*.pyc", "py_engine", "preview_bridge.py"]
+    if args.native:
+        ignore_names.append("ui")
     shutil.copytree(
         ROOT / "src",
         app_dir / "src",
-        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "py_engine", "preview_bridge.py"),
+        ignore=shutil.ignore_patterns(*ignore_names),
     )
 
     # Extract static ffmpeg into resources/bin/ffmpeg
-    bin_dir = lib_dir / "resources" / "bin"
+    bin_dir = engine_dir / "resources" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     print("[extract] ffmpeg (linux64)...")
     with tarfile.open(ffmpeg_tar, "r:xz") as tf:
@@ -133,32 +164,37 @@ def main() -> None:
 
     # Create AppRun, .desktop, and icon
     apprun = APPDIR / "AppRun"
+    entry_cmd = (
+        'exec "$HERE/usr/lib/trdr/Trdr" "$@"'
+        if args.native
+        else 'exec "$HERE/usr/lib/trdr/trdr" --no-sandbox "$@"'
+    )
     apprun.write_text(
-        """#!/usr/bin/env bash
+        f"""#!/usr/bin/env bash
 set -euo pipefail
 HERE="$(dirname "$(readlink -f "$0")")"
 unset ELECTRON_RUN_AS_NODE
-exec "$HERE/usr/lib/tetrio-replay-renderer/tetrio-replay-renderer" --no-sandbox "$@"
+{entry_cmd}
 """,
         encoding="utf-8",
     )
     apprun.chmod(apprun.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-    desktop = APPDIR / "tetrio-replay-renderer.desktop"
+    desktop = APPDIR / "trdr.desktop"
     desktop.write_text(
         """[Desktop Entry]
 Type=Application
-Name=TETR.IO Replay Renderer
-Comment=Render TETR.IO replays (.ttr, .ttrm) to MP4 using TETR.IO's native engine
-Exec=tetrio-replay-renderer
-Icon=tetrio-replay-renderer
+Name=Trdr
+Comment=TETR.IO Replay-to-Video Renderer
+Exec=trdr
+Icon=trdr
 Categories=AudioVideo;Video;Utility;
 Terminal=false
 """,
         encoding="utf-8",
     )
 
-    write_png_icon(APPDIR / "tetrio-replay-renderer.png", 256)
+    write_png_icon(APPDIR / "trdr.png", 256)
 
     if APPIMAGE_OUT.exists():
         APPIMAGE_OUT.unlink()

@@ -8,6 +8,7 @@ const closeSettingsBtn = document.getElementById('closeSettingsBtn');
 const doneSettingsBtn = document.getElementById('doneSettingsBtn');
 const themeSelect = document.getElementById('themeSelect');
 const disableBlurCheck = document.getElementById('disableBlurCheck');
+const firstRoundCountdownCheck = document.getElementById('firstRoundCountdownCheck');
 
 function moveTabIndicator(btn) {
   if (!btn || !tabIndicator) return;
@@ -33,6 +34,14 @@ applyTheme(localStorage.getItem('appTheme') || (matchMedia('(prefers-color-schem
 themeSelect.addEventListener('change', () => applyTheme(themeSelect.value));
 applyDisableBlur(localStorage.getItem('disableBlur') === '1');
 disableBlurCheck?.addEventListener('change', () => applyDisableBlur(disableBlurCheck.checked));
+
+function applyFirstRoundCountdown(enabled) {
+  const on = Boolean(enabled);
+  if (firstRoundCountdownCheck) firstRoundCountdownCheck.checked = on;
+  localStorage.setItem('firstRoundCountdown', on ? '1' : '0');
+}
+applyFirstRoundCountdown(localStorage.getItem('firstRoundCountdown') !== '0');
+firstRoundCountdownCheck?.addEventListener('change', () => applyFirstRoundCountdown(firstRoundCountdownCheck.checked));
 
 // Tab switching with a directional slide: the new page enters from below when the
 // target tab sits lower in the sidebar, and from above when it sits higher.
@@ -531,7 +540,6 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
       countdownCheck.disabled = true;
       countdownLabel.title = 'Countdown cannot be enabled for Quick Play 2 replays.';
     } else {
-      if (countdownCheck.disabled) countdownCheck.checked = true;
       countdownCheck.disabled = false;
       countdownLabel.title = '';
     }
@@ -1293,6 +1301,7 @@ renderBtn.addEventListener('click', async () => {
       sfxVolume: Number(sfxVolumeRange.value) / 100,
       engineSettings,
       countdown: countdownCheck.checked,
+      firstRoundCountdown: firstRoundCountdownCheck ? firstRoundCountdownCheck.checked : true,
       showProfile: profileCheck.checked,
       showScoreboard: scoreboardCheck.checked,
       showHeader: headerCheck.checked,
