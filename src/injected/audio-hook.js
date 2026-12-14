@@ -219,8 +219,7 @@
 
     async __renderOfflineMix(durationSeconds, { bgmVolume = 1, sfxVolume = 1, mapBgmTime = null } = {}) {
       const sampleRate = this.sampleRate || 48000;
-      // Optional: re-time every BGM event (e.g. timeline time -> video time, skipping the gaps between
-      // rounds) so music that keeps playing across rounds comes out continuous.
+      // Optional: re-time BGM events (timeline -> video time)
       const mt = typeof mapBgmTime === 'function' ? (t) => (Number.isFinite(t) ? Math.max(0, mapBgmTime(t)) : t) : (t) => t;
       const mapArgs = (method, args) => {
         const a = [...args];

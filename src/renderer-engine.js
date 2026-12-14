@@ -279,7 +279,7 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
       const extraCss = payload.isProfileModal
         ? `
         html, body { width: 100% !important; height: 100% !important; background: transparent !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
-        .oob_modal.tetra_modal { position: relative !important; top: 0 !important; left: 0 !important; transform: none !important; margin: 24px !important; opacity: 1 !important; animation: none !important; transition: none !important; max-height: none !important; background-color: rgba(36, 62, 37, 0.85) !important; }
+        .oob_modal.tetra_modal { position: relative !important; top: 0 !important; left: 0 !important; transform: none !important; margin: 24px !important; opacity: 1 !important; animation: none !important; transition: none !important; max-height: none !important; background-color: rgba(36, 62, 37, 0.91) !important; }
         .tetra_modal_close, .tetra_modal_action, .tetra_modal_jump { display: none !important; }
       `
         : `
@@ -625,8 +625,7 @@ async function renderReplay({
 
   const videoOverrides = { ...(engineSettings || {}) };
   if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
-  // Background Opacity drives TETR.IO's own Video > Background setting, so X% here equals X% in the game
-  // (the game's default is 70%). Previously the game stayed at 70% and the slider only dimmed it further.
+  // Slider = TETR.IO's own Background setting
   else if (Number.isFinite(Number(bgOpacity))) videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
   if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
     videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
@@ -932,8 +931,7 @@ async function previewReplay({
 
   const videoOverrides = { ...(engineSettings || {}) };
   if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
-  // Background Opacity drives TETR.IO's own Video > Background setting, so X% here equals X% in the game
-  // (the game's default is 70%). Previously the game stayed at 70% and the slider only dimmed it further.
+  // Slider = TETR.IO's own Background setting
   else if (Number.isFinite(Number(bgOpacity))) videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
   if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
     videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));

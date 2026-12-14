@@ -280,10 +280,7 @@ window.__runReplayExport = async function ({
   bridge.notifyEncoderMode?.(usingWebCodecs ? 'webcodecs' : 'ffmpeg-pipe');
 
   const boardShiftX = !singleplayer ? -Math.round(width * 0.0025) : 0;
-  // Keep the boards in TETR.IO's normal stacking order: the board further right is drawn on top,
-  // so the right player's action text (L-SPIN, B2B...) appears over the left player's NEXT queue.
-  // Both boards get the same zIndex (their scale), so the tie falls back to the order the boards
-  // were added to the scene, which under Trdr's stepped clock sometimes ends up reversed.
+  // Right board on top, so its action text isn't hidden under the left board
   const keepBoardOrder = () => {
     const stage = native.app?.stage;
     if (!stage) return;
@@ -296,9 +293,7 @@ window.__runReplayExport = async function ({
       }
     };
     visit(stage, 0);
-    // Only compare boards of the same round: during a round change the old round's boards slide out
-    // while the new ones slide in at nearly the same x, so ranking all of them by x made them swap
-    // back and forth. Each board remembers the round it first appeared in; newer rounds stay on top.
+    // Rank only within the same round; newer rounds stay on top
     const gen = window.__trdrBoardGen || 0;
     const seen = (window.__trdrBoardSeen ??= new WeakMap());
     for (const layer of layers) {
@@ -404,7 +399,7 @@ window.__runReplayExport = async function ({
       // Trdr gradient: solid dark tint near the score box, fading to transparent outward
       const g = ctx.createLinearGradient(rightSide ? x : x + plateW, 0, rightSide ? x + plateW : x, 0);
       const inner = `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.5 * f)).join(', ')}, ${(0.85 + 0.13 * f).toFixed(3)})`;
-      // dark behind the name (readable on any background), player colour glowing at the outer edge
+      // dark behind the name, player colour at the outer edge
       g.addColorStop(0, inner);
       g.addColorStop(0.55, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.25)).join(', ')}, 0.7)`);
       g.addColorStop(1, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.9)).join(', ')}, 0.6)`);
@@ -413,7 +408,7 @@ window.__runReplayExport = async function ({
       // Score box (pops and brightens on the flash)
       ctx.font = fScore;
       const bw0 = ctx.measureText(String(score)).width + 20 * k;
-      const pop = 1; // no grow on the score flash (glow/brighten only)
+      const pop = 1; // no grow on flash
       const bw = bw0 * pop;
       const bh = rowH * pop;
       const bx0 = rightSide ? x : x + plateW - bw0;
@@ -480,7 +475,7 @@ window.__runReplayExport = async function ({
 
   for (let rIdx = 0; rIdx < targetRounds.length; rIdx++) {
     const roundNum = targetRounds[rIdx];
-    // Did TETR.IO's own "next round" flow already open this round (see autoNext below)?
+    // Opened by the game's own next-round flow?
     const autoAdvanced = !singleplayer && window.__trdrAutoNextInto === roundNum;
     window.__trdrAutoNextInto = null;
     if (!autoAdvanced) {
@@ -492,7 +487,7 @@ window.__runReplayExport = async function ({
         restoreInterRoundBgm();
         restoreInterRoundBgm = null;
       }
-      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // new round: its boards rank above older ones
+      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // newer round on top
     } else if (!singleplayer) {
       let roundBtn = null;
       for (let w = 0; w < 120; w++) {
@@ -512,24 +507,20 @@ window.__runReplayExport = async function ({
         restoreInterRoundBgm();
         restoreInterRoundBgm = null;
       }
-      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // new round: its boards rank above older ones
+      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // newer round on top
       roundBtn.click();
     } else {
       startEl.click();
     }
 
-    // When the next rendered round is the very next round of the match, turn on TETR.IO's own
-    // "next round" mode: at the end of this round the game keeps the boards on screen for 1 s and then
-    // opens the next round in the same view, exactly like the original transition. Otherwise (last
-    // round, or a gap in the selected rounds) the replay closes as before.
+    // Consecutive rounds: use TETR.IO's next-round mode (original transition)
     const autoNext = !singleplayer && targetRounds[rIdx + 1] === roundNum + 1;
     document.getElementById('replaytools_button_nextround')?.classList.toggle('active', autoNext);
     let nextCountdownSet = false;
     let rtWasEnabled = false;
 
     // Step only until the replay view opens (#replay is visible), BEFORE the countdown plays
-    // (skipped when the game opened this round itself: the view is already open, and stepping here
-    // would drop a frame from the middle of the transition)
+    // (skipped if the game already opened this round)
     for (let i = 0; i < (autoAdvanced ? 0 : 120); i++) {
       window.__timeline.step(1000 / 60);
       await Promise.resolve();
@@ -672,8 +663,7 @@ window.__runReplayExport = async function ({
 
       if (rt && !rt.classList.contains('disabled')) rtWasEnabled = true;
       if (autoNext && rtWasEnabled && rt?.classList.contains('disabled') && !nextCountdownSet) {
-        // this round just ended (TETR.IO disables the replay tools); the game will open the next round by
-        // itself 1 s later, so give it the next round's countdown setting now
+        // round ended: hand the next round its countdown setting
         window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
         nextCountdownSet = true;
       }
@@ -714,7 +704,7 @@ window.__runReplayExport = async function ({
       native.app.renderer.render(native.app.stage);
 
       {
-        // background brightness is TETR.IO's own setting now; keep a black base under the canvas
+        // black base under the canvas
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, width, height);
       }
@@ -1721,9 +1711,7 @@ window.__runReplayExport = async function ({
   let sampleRate = 48000;
 
   if (audioCtx && typeof audioCtx.__renderOfflineMix === 'function') {
-    // Multi-round matches: the 1-2 s of game time Trdr spends opening each round is cut from the video
-    // and from the SFX, but the match music keeps playing through it, so cutting it made the music jump.
-    // Mix the music separately on the video's own clock (gaps removed) and add it to the cut SFX.
+    // Mix the music on the video clock so it doesn't jump between rounds
     const splitBgm = roundRanges.length > 1;
     const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume: splitBgm ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;

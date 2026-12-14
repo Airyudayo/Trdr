@@ -212,8 +212,7 @@ pub fn spawn_render<F>(
     });
 }
 
-// The preview engine also accepts commands on a local TCP port (it announces it with a
-// {"type":"control-port"} message): on Windows, Electron cannot read commands from a piped stdin.
+// Windows: preview commands go over the engine's TCP control port
 static PREVIEW_CTRL: Mutex<Option<TcpStream>> = Mutex::new(None);
 
 fn send_preview_ctrl_line(line: &str) -> bool {

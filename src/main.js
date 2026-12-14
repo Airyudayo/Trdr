@@ -184,11 +184,7 @@ Options:
         }
       };
     };
-    // Commands (play/pause/seek/stop) arrive on stdin. On Windows, Electron's main process cannot
-    // read a piped stdin: it reports "end" immediately and never delivers data, which used to stop
-    // the preview the instant it started. So also listen on a local TCP port (announced on stdout,
-    // which does work) that the UI can send the same commands to, and only treat stdin "end" as a
-    // stop request once stdin has actually delivered data.
+    // Windows can't read piped stdin, so commands also arrive on a local TCP port
     let stdinWorks = false;
     const onStdinChunk = makeLineReader();
     process.stdin.setEncoding('utf8');

@@ -284,10 +284,7 @@ window.__runReplayPreview = async function ({
   };
   const boardShiftX = !singleplayer ? -Math.round(width * 0.0025) : 0;
 
-  // Keep the boards in TETR.IO's normal stacking order: the board further right is drawn on top,
-  // so the right player's action text (L-SPIN, B2B...) appears over the left player's NEXT queue.
-  // Both boards get the same zIndex (their scale), so the tie falls back to the order the boards
-  // were added to the scene, which under Trdr's stepped clock sometimes ends up reversed.
+  // Right board on top, so its action text isn't hidden under the left board
   const keepBoardOrder = () => {
     const stage = native.app?.stage;
     if (!stage) return;
@@ -300,9 +297,7 @@ window.__runReplayPreview = async function ({
       }
     };
     visit(stage, 0);
-    // Only compare boards of the same round: during a round change the old round's boards slide out
-    // while the new ones slide in at nearly the same x, so ranking all of them by x made them swap
-    // back and forth. Each board remembers the round it first appeared in; newer rounds stay on top.
+    // Rank only within the same round; newer rounds stay on top
     const gen = window.__trdrBoardGen || 0;
     const seen = (window.__trdrBoardSeen ??= new WeakMap());
     for (const layer of layers) {
@@ -363,7 +358,7 @@ window.__runReplayPreview = async function ({
     const drawPoint = (x, col, dark, glowBox, glowName, name, score, rightSide, f) => {
       const g = ctx.createLinearGradient(rightSide ? x : x + plateW, 0, rightSide ? x + plateW : x, 0);
       const inner = `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.5 * f)).join(', ')}, ${(0.85 + 0.13 * f).toFixed(3)})`;
-      // dark behind the name (readable on any background), player colour glowing at the outer edge
+      // dark behind the name, player colour at the outer edge
       g.addColorStop(0, inner);
       g.addColorStop(0.55, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.25)).join(', ')}, 0.7)`);
       g.addColorStop(1, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.9)).join(', ')}, 0.6)`);
@@ -371,7 +366,7 @@ window.__runReplayPreview = async function ({
 
       ctx.font = fScore;
       const bw0 = ctx.measureText(String(score)).width + 20 * k;
-      const pop = 1; // no grow on the score flash (glow/brighten only)
+      const pop = 1; // no grow on flash
       const bw = bw0 * pop;
       const bh = rowH * pop;
       const bx0 = rightSide ? x : x + plateW - bw0;
@@ -1103,7 +1098,7 @@ window.__runReplayPreview = async function ({
         await Promise.resolve();
       }
       if (!roundBtn) return false;
-      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // new round: its boards rank above older ones
+      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // newer round on top
       roundBtn.click();
     } else {
       startEl.click();
