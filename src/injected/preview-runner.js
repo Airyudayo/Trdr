@@ -460,7 +460,7 @@ window.__runReplayPreview = async function ({
     ctx.fillRect(0, 0, width, height);
     if (window.__zenithPres) {
       ctx.save();
-      ctx.filter = 'brightness(1.32)';
+      ctx.filter = 'brightness(1.62)';
     }
     ctx.drawImage(native.app.view, 0, 0, native.app.view.width, native.app.view.height, 0, 0, width, height);
     if (window.__zenithPres) ctx.restore();
