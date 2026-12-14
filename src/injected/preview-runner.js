@@ -284,7 +284,34 @@ window.__runReplayPreview = async function ({
   };
   const boardShiftX = !singleplayer ? -Math.round(width * 0.0025) : 0;
 
+  // Keep the boards in TETR.IO's normal stacking order: the board further right is drawn on top,
+  // so the right player's action text (L-SPIN, B2B...) appears over the left player's NEXT queue.
+  // Both boards get the same zIndex (their scale), so the tie falls back to the order the boards
+  // were added to the scene, which under Trdr's stepped clock sometimes ends up reversed.
+  const keepBoardOrder = () => {
+    const stage = native.app?.stage;
+    if (!stage) return;
+    const layers = [];
+    const visit = (node, depth) => {
+      if (!node?.children || depth > 3) return;
+      for (const c of node.children) {
+        if (c && (c.name === 'gSceneBG' || c.name === 'gSceneFG')) layers.push(c);
+        else visit(c, depth + 1);
+      }
+    };
+    visit(stage, 0);
+    for (const layer of layers) {
+      const boards = layer.children.filter((c) => c && !c.destroyed && c.visible);
+      if (boards.length < 2) continue;
+      boards.sort((a, b) => a.x - b.x);
+      boards.forEach((b, rank) => {
+        const z = Math.round((Number(b.zIndex) || 0) * 1000) / 1000 + rank * 1e-6;
+        if (b.zIndex !== z) b.zIndex = z;
+      });
+    }
+  };
   const centerGameplayStage = () => {
+    try { if (!singleplayer) keepBoardOrder(); } catch {}
     if (!boardShiftX || !native.app?.stage?.children) return;
     const ch = native.app.stage.children;
     const bgIdx = ch.findIndex((c) => c?.name === 'bgContainer');

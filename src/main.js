@@ -152,16 +152,9 @@ Options:
 
   if (opts.previewMode) {
     let controller = null;
-    let stdinBuf = '';
     const abortCtrl = new AbortController();
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => {
-      stdinBuf += chunk;
-      let nl;
-      while ((nl = stdinBuf.indexOf('\n')) !== -1) {
-        const line = stdinBuf.slice(0, nl).trim();
-        stdinBuf = stdinBuf.slice(nl + 1);
-        if (!line) continue;
+    const handleControlLine = (line) => {
+        if (!line) return;
         try {
           const msg = JSON.parse(line);
           if (msg.cmd === 'play') controller?.play?.();
@@ -178,11 +171,46 @@ Options:
             abortCtrl.abort();
           }
         } catch {}
-      }
+    };
+    const makeLineReader = () => {
+      let buf = '';
+      return (chunk) => {
+        buf += chunk;
+        let nl;
+        while ((nl = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          handleControlLine(line);
+        }
+      };
+    };
+    // Commands (play/pause/seek/stop) arrive on stdin. On Windows, Electron's main process cannot
+    // read a piped stdin: it reports "end" immediately and never delivers data, which used to stop
+    // the preview the instant it started. So also listen on a local TCP port (announced on stdout,
+    // which does work) that the UI can send the same commands to, and only treat stdin "end" as a
+    // stop request once stdin has actually delivered data.
+    let stdinWorks = false;
+    const onStdinChunk = makeLineReader();
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      stdinWorks = true;
+      onStdinChunk(chunk);
     });
     process.stdin.on('end', () => {
+      if (!stdinWorks) return;
       controller?.stop?.();
       abortCtrl.abort();
+    });
+    const net = require('node:net');
+    const controlServer = net.createServer((sock) => {
+      sock.setEncoding('utf8');
+      const onChunk = makeLineReader();
+      sock.on('data', onChunk);
+      sock.on('error', () => {});
+    });
+    controlServer.on('error', () => {});
+    controlServer.listen(0, '127.0.0.1', () => {
+      emitJson({ type: 'control-port', port: controlServer.address().port });
     });
     await previewReplay({
       replayPath: opts.input,
@@ -214,6 +242,7 @@ Options:
         }
       },
     });
+    controlServer.close();
     app.quit(0);
     return;
   }

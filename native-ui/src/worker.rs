@@ -1,6 +1,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -211,10 +212,30 @@ pub fn spawn_render<F>(
     });
 }
 
+// The preview engine also accepts commands on a local TCP port (it announces it with a
+// {"type":"control-port"} message): on Windows, Electron cannot read commands from a piped stdin.
+static PREVIEW_CTRL: Mutex<Option<TcpStream>> = Mutex::new(None);
+
+fn send_preview_ctrl_line(line: &str) -> bool {
+    if let Ok(mut guard) = PREVIEW_CTRL.lock() {
+        if let Some(sock) = guard.as_mut() {
+            if writeln!(sock, "{line}").is_ok() && sock.flush().is_ok() {
+                return true;
+            }
+            *guard = None;
+        }
+    }
+    false
+}
+
 pub fn stop_preview(
     preview_child: &Arc<Mutex<Option<Child>>>,
     preview_stdin: &Arc<Mutex<Option<ChildStdin>>>,
 ) {
+    let _ = send_preview_ctrl_line("{\"cmd\":\"stop\"}");
+    if let Ok(mut ctrl) = PREVIEW_CTRL.lock() {
+        *ctrl = None;
+    }
     if let Ok(mut sin_guard) = preview_stdin.lock() {
         if let Some(mut sin) = sin_guard.take() {
             let _ = writeln!(sin, "{{\"cmd\":\"stop\"}}");
@@ -230,6 +251,11 @@ pub fn stop_preview(
 }
 
 pub fn send_preview_command(preview_stdin: &Arc<Mutex<Option<ChildStdin>>>, cmd: &Value) -> bool {
+    if let Ok(line) = serde_json::to_string(cmd) {
+        if send_preview_ctrl_line(&line) {
+            return true;
+        }
+    }
     if let Ok(mut guard) = preview_stdin.lock() {
         if let Some(sin) = guard.as_mut() {
             if let Ok(line) = serde_json::to_string(cmd) {
@@ -344,6 +370,17 @@ pub fn spawn_preview<F>(
                 if let Some(json_str) = line.strip_prefix("@@JSON@@") {
                     if let Ok(v) = serde_json::from_str::<Value>(json_str) {
                         let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if kind == "control-port" {
+                            if let Some(port) = v.get("port").and_then(|p| p.as_u64()) {
+                                if let Ok(sock) = TcpStream::connect(("127.0.0.1", port as u16)) {
+                                    let _ = sock.set_nodelay(true);
+                                    if let Ok(mut ctrl) = PREVIEW_CTRL.lock() {
+                                        *ctrl = Some(sock);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         if kind == "error" {
                             let msg = v
                                 .get("message")
