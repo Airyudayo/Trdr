@@ -223,6 +223,10 @@
       const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
       const nodes = new Map([[0, offline.destination]]);
       const stoppedNodes = new Set();
+      const lastStopTime = new Map();
+      for (const op of window.__offlineBgmOps) {
+        if (op.type === 'stop') lastStopTime.set(op.id, op.when);
+      }
 
       for (const op of window.__offlineBgmOps) {
         if (op.type === 'createGain') {
@@ -288,7 +292,7 @@
           const src = nodes.get(op.id);
           if (src) {
             try {
-              src.stop(op.when);
+              src.stop(lastStopTime.has(op.id) ? lastStopTime.get(op.id) : op.when);
               stoppedNodes.add(op.id);
             } catch {}
           }

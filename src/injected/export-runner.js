@@ -11,6 +11,8 @@ window.__runReplayExport = async function ({
   selectedRounds,
   showHeader = false,
   showScoreboard = true,
+  showWinnerScreen = true,
+  showResultScreen = true,
   scoreboard = null,
   players = [],
   roundCount = 1,
@@ -23,6 +25,7 @@ window.__runReplayExport = async function ({
   encoder = 'auto',
   crf = 18,
 }) {
+  window.__disableReplayCountdown = Boolean(isZenith);
   window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
   const bridge = window.__rendererBridge;
 
@@ -320,125 +323,122 @@ window.__runReplayExport = async function ({
   const previewCtx = previewCanvas.getContext('2d', { alpha: false });
 
   const dataReplayEl = document.getElementById('data_replay');
+  try {
+    await document.fonts.load(`900 32px HUN`);
+    await document.fonts.load(`16px HUN`);
+  } catch {}
   const font = dataReplayEl ? getComputedStyle(dataReplayEl).fontFamily : 'sans-serif';
 
+  const REF_FONT = `HUN, ${font}`;
+  const refRoundRect = (x, y, w, h, r, fill) => {
+    ctx.fillStyle = fill;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, r);
+    ctx.fill();
+  };
   const drawMatchScoreboard = ({ s1, s2, flashSide = 0, flashElapsedSec = 999, offsetY = 0, alpha = 1 }) => {
     if (alpha <= 0.005) return;
+    const hk = height / 1080;
+    const k = 1.25 * hk; // Game+ scale
     const cx = width / 2;
-    const scale = height / 1080;
-    const titleY = Math.round(24 * scale);
-    const boxW = Math.round(44 * scale);
-    const boxH = Math.round(46 * scale);
-    const boxY = Math.round(32 * scale);
-    const gapHalf = Math.round(14 * scale);
-    const barW = Math.round(210 * scale);
+    const top = 16 * hk + offsetY; // #referee top: 1em
+    const radius = 4 * hk;
+    const titleH = 22 * k;
+    const rowGap = 3 * hk;
+    const rowH = 40 * k;
+    const plateW = 176 * k; // fixed 11em
+    const sepW = 30 * k;
+    const nameGap = 10 * k;
+    const left = cx - sepW / 2 - plateW;
+    const fullW = plateW * 2 + sepW;
     const flash =
-      flashSide && flashElapsedSec >= 0 && flashElapsedSec < 1.2
-        ? Math.pow(1 - flashElapsedSec / 1.2, 1.5)
-        : 0;
-    const f1 = flashSide === 1 ? flash : 0;
-    const f2 = flashSide === 2 ? flash : 0;
+      flashSide && flashElapsedSec >= 0 && flashElapsedSec < 1.2 ? Math.pow(1 - flashElapsedSec / 1.2, 1.5) : 0;
 
     ctx.save();
     ctx.globalAlpha = alpha;
-    if (offsetY) ctx.translate(0, offsetY);
     ctx.textBaseline = 'middle';
 
-    // Title: e.g. TETRA LEAGUE FT5
+    // Title bar
+    refRoundRect(left, top, fullW, titleH, radius, 'rgba(0, 0, 0, 0.6)');
+    ctx.font = `normal ${16 * k}px ${REF_FONT}`;
     ctx.textAlign = 'center';
-    ctx.font = `bold ${Math.round(16 * scale)}px ${font}`;
-    ctx.fillStyle = 'rgba(0,0,0,0.75)';
-    ctx.fillText(scoreboard.title, cx + 1, titleY + 1);
-    ctx.fillStyle = '#d1d5db';
-    ctx.fillText(scoreboard.title, cx, titleY);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.fillText(scoreboard.title, cx, top + titleH / 2 + 1 * hk);
 
-    // Left gradient bar (blue)
-    const leftGrad = ctx.createLinearGradient(cx - gapHalf - boxW - barW, 0, cx - gapHalf - boxW, 0);
-    leftGrad.addColorStop(0, `rgba(59, 130, 246, ${(0.35 * f1).toFixed(3)})`);
-    leftGrad.addColorStop(
-      1,
-      `rgba(${Math.round(10 + 49 * f1)}, ${Math.round(25 + 105 * f1)}, ${Math.round(62 + 184 * f1)}, ${(0.85 + 0.13 * f1).toFixed(3)})`
-    );
-    ctx.fillStyle = leftGrad;
-    ctx.fillRect(cx - gapHalf - boxW - barW, boxY + 4 * scale, barW, boxH - 8 * scale);
+    const y = top + titleH + rowGap;
+    const fScore = `900 ${32 * k}px ${REF_FONT}`;
+    const drawPoint = (x, col, dark, glowBox, glowName, name, score, rightSide, f) => {
+      // Trdr gradient: solid dark tint near the score box, fading to transparent outward
+      const g = ctx.createLinearGradient(rightSide ? x : x + plateW, 0, rightSide ? x + plateW : x, 0);
+      const inner = `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.5 * f)).join(', ')}, ${(0.85 + 0.13 * f).toFixed(3)})`;
+      g.addColorStop(0, inner);
+      g.addColorStop(0.35, inner);
+      // keep the outer end visible so the plate edge lines up with the title bar
+      g.addColorStop(1, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * (0.5 + 0.5 * f))).join(', ')}, ${(0.3 + 0.1 * f).toFixed(3)})`);
+      refRoundRect(x, y, plateW, rowH, radius, g);
 
-    // Right gradient bar (red)
-    const rightGrad = ctx.createLinearGradient(cx + gapHalf + boxW, 0, cx + gapHalf + boxW + barW, 0);
-    rightGrad.addColorStop(
-      0,
-      `rgba(${Math.round(62 + 177 * f2)}, ${Math.round(12 + 56 * f2)}, ${Math.round(12 + 56 * f2)}, ${(0.85 + 0.13 * f2).toFixed(3)})`
-    );
-    rightGrad.addColorStop(1, `rgba(239, 68, 68, ${(0.35 * f2).toFixed(3)})`);
-    ctx.fillStyle = rightGrad;
-    ctx.fillRect(cx + gapHalf + boxW, boxY + 4 * scale, barW, boxH - 8 * scale);
-
-    // Player 1 name (blue)
-    ctx.save();
-    if (f1 > 0.01) {
-      ctx.shadowColor = '#93c5fd';
-      ctx.shadowBlur = 14 * scale * f1;
-    }
-    ctx.textAlign = 'right';
-    ctx.font = `bold ${Math.round(18 * scale)}px ${font}`;
-    ctx.fillStyle = f1 > 0.01 ? `rgb(${Math.round(59 + 196 * f1)}, ${Math.round(130 + 125 * f1)}, 255)` : '#3b82f6';
-    ctx.fillText(scoreboard.p1Name, cx - gapHalf - boxW - 12 * scale, boxY + boxH / 2);
-    ctx.restore();
-
-    // Player 2 name (red)
-    ctx.save();
-    if (f2 > 0.01) {
-      ctx.shadowColor = '#fca5a5';
-      ctx.shadowBlur = 14 * scale * f2;
-    }
-    ctx.textAlign = 'left';
-    ctx.font = `bold ${Math.round(18 * scale)}px ${font}`;
-    ctx.fillStyle = f2 > 0.01 ? `rgb(255, ${Math.round(68 + 187 * f2)}, ${Math.round(68 + 187 * f2)})` : '#ef4444';
-    ctx.fillText(scoreboard.p2Name, cx + gapHalf + boxW + 12 * scale, boxY + boxH / 2);
-    ctx.restore();
-
-    // Score boxes
-    const radius = Math.round(5 * scale);
-    const drawScoreBox = (x, score, baseRgb, glowHex, borderRgb, f) => {
+      // Score box (pops and brightens on the flash)
+      ctx.font = fScore;
+      const bw0 = ctx.measureText(String(score)).width + 20 * k;
       const pop = 1 + 0.08 * f;
-      const bw = boxW * pop;
-      const bh = boxH * pop;
-      const bx = x + (boxW - bw) / 2;
-      const by = boxY + (boxH - bh) / 2;
+      const bw = bw0 * pop;
+      const bh = rowH * pop;
+      const bx0 = rightSide ? x : x + plateW - bw0;
       ctx.save();
       if (f > 0.01) {
-        ctx.shadowColor = glowHex;
-        ctx.shadowBlur = 24 * scale * f;
+        ctx.shadowColor = glowBox;
+        ctx.shadowBlur = 24 * hk * f;
       }
-      ctx.fillStyle = `rgb(${Math.round(baseRgb[0] + (255 - baseRgb[0]) * 0.55 * f)}, ${Math.round(baseRgb[1] + (255 - baseRgb[1]) * 0.55 * f)}, ${Math.round(baseRgb[2] + (255 - baseRgb[2]) * 0.55 * f)})`;
-      ctx.beginPath();
-      ctx.roundRect(bx, by, bw, bh, radius);
-      ctx.fill();
-      if (f > 0.01) {
-        ctx.lineWidth = Math.max(1, 2 * scale);
-        ctx.strokeStyle = `rgba(${borderRgb[0]}, ${borderRgb[1]}, ${borderRgb[2]}, ${f.toFixed(3)})`;
-        ctx.stroke();
-      }
+      refRoundRect(
+        bx0 + (bw0 - bw) / 2,
+        y + (rowH - bh) / 2,
+        bw,
+        bh,
+        radius,
+        `rgba(${col.map((v) => Math.round(v + (255 - v) * 0.55 * f)).join(', ')}, 0.9)`
+      );
       ctx.restore();
-
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffffff';
-      ctx.font = `bold ${Math.round(30 * scale)}px ${font}`;
-      ctx.fillText(String(score), x + boxW / 2, boxY + boxH / 2 + 1 * scale);
+      ctx.fillText(String(score), bx0 + bw0 / 2, y + rowH / 2 + 2 * hk);
+
+      // Name (glows white on the flash)
+      const maxW = plateW - bw0 - nameGap - 8 * k;
+      let px = 15 * k;
+      ctx.font = `900 ${px}px ${REF_FONT}`;
+      const nw = ctx.measureText(name).width;
+      if (nw > maxW) {
+        px *= maxW / nw;
+        ctx.font = `900 ${px}px ${REF_FONT}`;
+      }
+      ctx.save();
+      if (f > 0.01) {
+        ctx.shadowColor = glowName;
+        ctx.shadowBlur = 14 * hk * f;
+      }
+      const base = col.map((v) => v * 0.35 + 165);
+      ctx.fillStyle = `rgb(${base.map((v) => Math.round(v + (255 - v) * f)).join(', ')})`;
+      ctx.textAlign = rightSide ? 'left' : 'right';
+      ctx.fillText(name, rightSide ? bx0 + bw0 + nameGap : bx0 - nameGap, y + rowH / 2 + 1 * hk);
+      ctx.restore();
     };
+    drawPoint(left, [0, 90, 255], [10, 25, 62], '#60a5fa', '#93c5fd',
+      String(scoreboard.p1Name || '').toUpperCase(), s1, false, flashSide === 1 ? flash : 0);
+    drawPoint(cx + sepW / 2, [255, 0, 0], [62, 12, 12], '#f87171', '#fca5a5',
+      String(scoreboard.p2Name || '').toUpperCase(), s2, true, flashSide === 2 ? flash : 0);
 
-    drawScoreBox(cx - gapHalf - boxW, s1, [21, 66, 158], '#60a5fa', [191, 219, 254], f1);
-    drawScoreBox(cx + gapHalf, s2, [153, 27, 27], '#f87171', [254, 202, 202], f2);
-
+    ctx.font = `normal ${32 * k}px ${REF_FONT}`;
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#9ca3af';
-    ctx.font = `bold ${Math.round(22 * scale)}px ${font}`;
-    ctx.fillText('-', cx, boxY + boxH / 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+    ctx.fillText('-', cx, y + rowH / 2 + 2 * hk);
+
     ctx.restore();
   };
 
   // 4. Simulation & Frame Capture Loop across all selected rounds
   const maxFramesPerRound = Math.ceil(maxSeconds * fps);
   const roundRanges = [];
+  let restoreInterRoundBgm = null;
   const wallStart = window.__timeline.wallNow();
 
   let encodedCount = 0;
@@ -463,6 +463,10 @@ window.__runReplayExport = async function ({
       }
       if (!roundBtn) {
         throw new Error(`Could not find replay button for round ${roundNum}.`);
+      }
+      if (restoreInterRoundBgm) {
+        restoreInterRoundBgm();
+        restoreInterRoundBgm = null;
       }
       roundBtn.click();
     } else {
@@ -534,24 +538,36 @@ window.__runReplayExport = async function ({
     const roundStartFrame = encodedCount;
     const audioStartSec = window.__timeline.seconds;
     const isFinalRound = rIdx === targetRounds.length - 1 && (singleplayer || roundNum === roundCount);
-    const shouldDeferResultBgm = isFinalRound && !singleplayer && Boolean(scoreboard?.final);
+    const shouldShowWinnerScreen = isFinalRound && !singleplayer && Boolean(scoreboard?.final) && Boolean(showWinnerScreen);
+    const shouldShowResultScreen = isFinalRound && Boolean(showResultScreen);
+    const shouldDeferResultBgm = shouldShowWinnerScreen && shouldShowResultScreen;
+    const shouldMuteInterRoundBgm = !isFinalRound && !singleplayer;
     let deferredResultBgm = null;
     let deferredResultBgmIsRandom = false;
     const origBgmPlaySmoothly = native.audio?.BgmPlaySmoothly;
     const origBgmPlaySmoothlyWithRandom = native.audio?.BgmPlaySmoothlyWithRandom;
+    const origBgmFadeOut = native.audio?.BgmFadeOut;
+    const RESULT_FALLBACK_BGM = 'shikiichi-made-mousukoshi';
+    let roundBgmTrack = null;
+    const toResultTrack = (track) =>
+      track && (track === roundBgmTrack || track === 'shiroi-hyoutan') ? RESULT_FALLBACK_BGM : track;
     let bgmDeferredWrapped = false;
     const ensureResultBgmDeferred = () => {
-      if (!shouldDeferResultBgm || bgmDeferredWrapped || !native.audio) return;
+      if ((!shouldDeferResultBgm && !shouldMuteInterRoundBgm) || bgmDeferredWrapped || !native.audio) return;
       bgmDeferredWrapped = true;
+      try { roundBgmTrack = native.audio.BgmGetCurrent?.() ?? null; } catch {}
       if (typeof origBgmPlaySmoothly === 'function') {
         native.audio.BgmPlaySmoothly = (track) => {
-          deferredResultBgm = track;
+          deferredResultBgm = toResultTrack(track);
           deferredResultBgmIsRandom = false;
         };
       }
+      if (shouldMuteInterRoundBgm && typeof origBgmFadeOut === 'function') {
+        native.audio.BgmFadeOut = () => {};
+      }
       if (typeof origBgmPlaySmoothlyWithRandom === 'function') {
         native.audio.BgmPlaySmoothlyWithRandom = (track) => {
-          deferredResultBgm = track;
+          deferredResultBgm = toResultTrack(track);
           deferredResultBgmIsRandom = true;
         };
       }
@@ -563,6 +579,9 @@ window.__runReplayExport = async function ({
       }
       if (typeof origBgmPlaySmoothlyWithRandom === 'function') {
         native.audio.BgmPlaySmoothlyWithRandom = origBgmPlaySmoothlyWithRandom;
+      }
+      if (typeof origBgmFadeOut === 'function') {
+        native.audio.BgmFadeOut = origBgmFadeOut;
       }
       bgmDeferredWrapped = false;
     };
@@ -604,7 +623,7 @@ window.__runReplayExport = async function ({
         }
       }
 
-      if (shouldDeferResultBgm && started && (!rt || (!rt.classList.contains('disabled') && !rt.classList.contains('hidden')))) {
+      if ((shouldDeferResultBgm || shouldMuteInterRoundBgm) && started && (!rt || (!rt.classList.contains('disabled') && !rt.classList.contains('hidden')))) {
         ensureResultBgmDeferred();
       }
 
@@ -793,9 +812,10 @@ window.__runReplayExport = async function ({
       audioEndSec,
     });
     if (!roundFinished) finishedAll = false;
+    if (shouldMuteInterRoundBgm) restoreInterRoundBgm = restoreResultBgm;
 
     // Play TETR.IO's built-in victory SFX + render TETR.IO's exact #victory CSS @keyframes animation
-    if (shouldDeferResultBgm) {
+    if (shouldShowWinnerScreen) {
       const finalInfo = scoreboard.final;
       ensureResultBgmDeferred();
       try {
@@ -1025,7 +1045,7 @@ window.__runReplayExport = async function ({
     }
 
     // Render TETR.IO #results screen (populated by engine DOM) with right-to-left slide animation
-    if (isFinalRound) {
+    if (shouldShowResultScreen) {
       restoreResultBgm();
       if (window.__zenithPres) {
         window.__zenithPres.primary = null;

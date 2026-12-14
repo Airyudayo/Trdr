@@ -6,7 +6,7 @@ mod worker;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
@@ -67,6 +67,9 @@ const INIT_SCRIPT: &str = r#"
     getPlayerMini: (userId) => invoke('getPlayerMini', { userId }),
     startRender: (options) => invoke('startRender', { options }),
     stopRender: () => invoke('stopRender'),
+    startPreview: (options) => invoke('startPreview', { options }),
+    previewCommand: (cmd) => invoke('previewCommand', { cmd }),
+    stopPreview: () => invoke('stopPreview'),
     openFolder: (filePath) => invoke('openFolder', { filePath }),
     windowAction: (action) => invoke('windowAction', { action }),
     onProgress: (cb) => {
@@ -94,12 +97,41 @@ fn send_resolve(proxy: &EventLoopProxy<UserEvent>, id: u64, ok: bool, payload: V
     let _ = proxy.send_event(UserEvent::ResolveIpc { id, ok, payload });
 }
 
+fn parse_render_job(opts: &Value) -> RenderJob {
+    RenderJob {
+        replay_path: opts.get("replayPath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        output_path: opts.get("outputPath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        width: opts.get("width").and_then(|n| n.as_u64()).unwrap_or(1920) as u32,
+        height: opts.get("height").and_then(|n| n.as_u64()).unwrap_or(1080) as u32,
+        fps: opts.get("fps").and_then(|n| n.as_u64()).unwrap_or(60) as u32,
+        rounds_spec: opts.get("roundsSpec").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        appearance_path: opts.get("appearancePath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        graphics_preset: opts.get("graphicsPreset").and_then(|s| s.as_str()).unwrap_or("high").to_string(),
+        encoder: opts.get("encoder").and_then(|s| s.as_str()).unwrap_or("auto").to_string(),
+        bg_opacity: opts.get("bgOpacity").and_then(|n| n.as_u64()).unwrap_or(100) as u32,
+        board_opacity: opts.get("boardOpacity").and_then(|n| n.as_u64()).unwrap_or(85) as u32,
+        bgm_volume: opts.get("bgmVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
+        sfx_volume: opts.get("sfxVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
+        engine_settings: opts.get("engineSettings").cloned().unwrap_or_else(|| json!({})),
+        countdown: opts.get("countdown").and_then(|b| b.as_bool()).unwrap_or(false),
+        first_round_countdown: opts.get("firstRoundCountdown").and_then(|b| b.as_bool()).unwrap_or(true),
+        show_profile: opts.get("showProfile").and_then(|b| b.as_bool()).unwrap_or(true),
+        show_scoreboard: opts.get("showScoreboard").and_then(|b| b.as_bool()).unwrap_or(true),
+        show_winner_screen: opts.get("showWinnerScreen").and_then(|b| b.as_bool()).unwrap_or(true),
+        show_result_screen: opts.get("showResultScreen").and_then(|b| b.as_bool()).unwrap_or(true),
+        show_header: opts.get("showHeader").and_then(|b| b.as_bool()).unwrap_or(false),
+        split_rounds: opts.get("splitRounds").and_then(|b| b.as_bool()).unwrap_or(false),
+    }
+}
+
 fn handle_ipc_request(
     req_str: &str,
     proxy: EventLoopProxy<UserEvent>,
     cache_dir: PathBuf,
     active_child: Arc<Mutex<Option<Child>>>,
     cancel_flag: Arc<AtomicBool>,
+    preview_child: Arc<Mutex<Option<Child>>>,
+    preview_stdin: Arc<Mutex<Option<ChildStdin>>>,
 ) {
     let Ok(v) = serde_json::from_str::<Value>(req_str) else {
         return;
@@ -252,28 +284,7 @@ fn handle_ipc_request(
         }
         "startRender" => {
             let opts = args.get("options").cloned().unwrap_or(Value::Null);
-            let job = RenderJob {
-                replay_path: opts.get("replayPath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                output_path: opts.get("outputPath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                width: opts.get("width").and_then(|n| n.as_u64()).unwrap_or(1920) as u32,
-                height: opts.get("height").and_then(|n| n.as_u64()).unwrap_or(1080) as u32,
-                fps: opts.get("fps").and_then(|n| n.as_u64()).unwrap_or(60) as u32,
-                rounds_spec: opts.get("roundsSpec").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                appearance_path: opts.get("appearancePath").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                graphics_preset: opts.get("graphicsPreset").and_then(|s| s.as_str()).unwrap_or("high").to_string(),
-                encoder: opts.get("encoder").and_then(|s| s.as_str()).unwrap_or("auto").to_string(),
-                bg_opacity: opts.get("bgOpacity").and_then(|n| n.as_u64()).unwrap_or(100) as u32,
-                board_opacity: opts.get("boardOpacity").and_then(|n| n.as_u64()).unwrap_or(85) as u32,
-                bgm_volume: opts.get("bgmVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
-                sfx_volume: opts.get("sfxVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
-                engine_settings: opts.get("engineSettings").cloned().unwrap_or_else(|| json!({})),
-                countdown: opts.get("countdown").and_then(|b| b.as_bool()).unwrap_or(false),
-                first_round_countdown: opts.get("firstRoundCountdown").and_then(|b| b.as_bool()).unwrap_or(true),
-                show_profile: opts.get("showProfile").and_then(|b| b.as_bool()).unwrap_or(true),
-                show_scoreboard: opts.get("showScoreboard").and_then(|b| b.as_bool()).unwrap_or(true),
-                show_header: opts.get("showHeader").and_then(|b| b.as_bool()).unwrap_or(false),
-                split_rounds: opts.get("splitRounds").and_then(|b| b.as_bool()).unwrap_or(false),
-            };
+            let job = parse_render_job(&opts);
             worker::spawn_render(job, active_child, cancel_flag, move |ev| match ev {
                 WorkerEvent::Progress(p) => {
                     let _ = proxy.send_event(UserEvent::Progress(p));
@@ -284,6 +295,40 @@ fn handle_ipc_request(
                     send_resolve(&proxy, id, false, Value::String("Render stopped by user.".to_string()));
                 }
                 WorkerEvent::SetupDone => {}
+            });
+        }
+        "startPreview" => {
+            let opts = args.get("options").cloned().unwrap_or(Value::Null);
+            let job = parse_render_job(&opts);
+            let proxy_ev = proxy.clone();
+            worker::spawn_preview(job, preview_child, preview_stdin, move |ev| match ev {
+                WorkerEvent::Progress(p) => {
+                    let _ = proxy_ev.send_event(UserEvent::Progress(p));
+                }
+                WorkerEvent::Error(msg) => {
+                    let _ = proxy_ev.send_event(UserEvent::Progress(json!({
+                        "type": "preview-error",
+                        "message": msg,
+                    })));
+                }
+                WorkerEvent::Stopped => {
+                    let _ = proxy_ev.send_event(UserEvent::Progress(json!({
+                        "type": "preview-stopped",
+                    })));
+                }
+                _ => {}
+            });
+            send_resolve(&proxy, id, true, Value::Bool(true));
+        }
+        "previewCommand" => {
+            let cmd = args.get("cmd").cloned().unwrap_or(Value::Null);
+            let ok = worker::send_preview_command(&preview_stdin, &cmd);
+            send_resolve(&proxy, id, true, Value::Bool(ok));
+        }
+        "stopPreview" => {
+            std::thread::spawn(move || {
+                worker::stop_preview(&preview_child, &preview_stdin);
+                send_resolve(&proxy, id, true, Value::Bool(true));
             });
         }
         "stopRender" => {
@@ -349,6 +394,8 @@ fn main() -> wry::Result<()> {
     let cache_dir = replay::get_cache_dir();
     let active_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
     let cancel_flag = Arc::new(AtomicBool::new(false));
+    let preview_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+    let preview_stdin: Arc<Mutex<Option<ChildStdin>>> = Arc::new(Mutex::new(None));
 
     let ipc_proxy = proxy.clone();
     let drop_proxy = proxy.clone();
@@ -384,6 +431,8 @@ fn main() -> wry::Result<()> {
     let webview = builder.build(&window)?;
 
     let child_on_exit = active_child.clone();
+    let preview_on_exit = preview_child.clone();
+    let preview_stdin_on_exit = preview_stdin.clone();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -396,6 +445,7 @@ fn main() -> wry::Result<()> {
                         worker::kill_child_tree(child);
                     }
                 }
+                worker::stop_preview(&preview_on_exit, &preview_stdin_on_exit);
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(ue) => match ue {
@@ -406,6 +456,8 @@ fn main() -> wry::Result<()> {
                         cache_dir.clone(),
                         active_child.clone(),
                         cancel_flag.clone(),
+                        preview_child.clone(),
+                        preview_stdin.clone(),
                     );
                 }
                 UserEvent::ResolveIpc { id, ok, payload } => {
@@ -446,6 +498,7 @@ fn main() -> wry::Result<()> {
                                 worker::kill_child_tree(child);
                             }
                         }
+                        worker::stop_preview(&preview_on_exit, &preview_stdin_on_exit);
                         *control_flow = ControlFlow::Exit;
                     }
                     _ => {}

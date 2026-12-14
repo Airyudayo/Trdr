@@ -4,7 +4,7 @@ const fsp = require('node:fs/promises');
 const { app, BrowserWindow, ipcMain, dialog, shell, net } = require('electron');
 const { hasPreparedClient, prepareClient } = require('./client-cache');
 const { readReplay } = require('./replay');
-const { renderReplay } = require('./renderer-engine');
+const { renderReplay, previewReplay } = require('./renderer-engine');
 
 // Ensure WebGL & autoplay work reliably in headless/hidden render windows
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -42,7 +42,10 @@ function parseCliArgs(argv) {
     profile: true,
     header: false,
     scoreboard: true,
+    winnerScreen: true,
+    resultScreen: true,
     splitRounds: false,
+    previewMode: false,
     setupOnly: false,
     json: false,
   };
@@ -77,8 +80,13 @@ function parseCliArgs(argv) {
     else if (a === '--profile') opts.profile = true;
     else if (a === '--no-scoreboard') opts.scoreboard = false;
     else if (a === '--scoreboard') opts.scoreboard = true;
+    else if (a === '--no-winner-screen') opts.winnerScreen = false;
+    else if (a === '--winner-screen') opts.winnerScreen = true;
+    else if (a === '--no-result-screen') opts.resultScreen = false;
+    else if (a === '--result-screen') opts.resultScreen = true;
     else if (a === '--header') opts.header = true;
     else if (a === '--split-rounds') opts.splitRounds = true;
+    else if (a === '--preview') opts.previewMode = true;
     else if (a === '--setup') opts.setupOnly = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
@@ -142,6 +150,74 @@ Options:
     return;
   }
 
+  if (opts.previewMode) {
+    let controller = null;
+    let stdinBuf = '';
+    const abortCtrl = new AbortController();
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (chunk) => {
+      stdinBuf += chunk;
+      let nl;
+      while ((nl = stdinBuf.indexOf('\n')) !== -1) {
+        const line = stdinBuf.slice(0, nl).trim();
+        stdinBuf = stdinBuf.slice(nl + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.cmd === 'play') controller?.play?.();
+          else if (msg.cmd === 'pause') controller?.pause?.();
+          else if (msg.cmd === 'step') controller?.step?.(msg.frames);
+          else if (msg.cmd === 'seek') {
+            if (msg.global || msg.round == null) controller?.seekGlobal?.(msg.timeSec);
+            else controller?.seek?.(msg.round, msg.timeSec);
+          }
+          else if (msg.cmd === 'round') controller?.seek?.(msg.round, 0);
+          else if (msg.cmd === 'updateOptions') controller?.updateOptions?.(msg.options);
+          else if (msg.cmd === 'stop') {
+            controller?.stop?.();
+            abortCtrl.abort();
+          }
+        } catch {}
+      }
+    });
+    process.stdin.on('end', () => {
+      controller?.stop?.();
+      abortCtrl.abort();
+    });
+    await previewReplay({
+      replayPath: opts.input,
+      cacheDir,
+      width: opts.width,
+      height: opts.height,
+      roundsSpec: opts.rounds,
+      appearancePath: opts.appearance,
+      graphicsPreset: opts.graphics,
+      bgOpacity: opts.bgOpacity,
+      boardOpacity: opts.boardOpacity,
+      engineSettings: opts.engineSettings || undefined,
+      countdown: opts.countdown,
+      firstRoundCountdown: opts.firstRoundCountdown,
+      showProfile: opts.profile,
+      showHeader: opts.header,
+      showScoreboard: opts.scoreboard,
+      showWinnerScreen: opts.winnerScreen,
+      showResultScreen: opts.resultScreen,
+      signal: abortCtrl.signal,
+      registerController: (ctrl) => {
+        controller = ctrl;
+      },
+      onProgress: (p) => {
+        if (opts.json) {
+          emitJson({ ...p, type: p.type || 'preview-status' });
+        } else if (p.stage) {
+          console.log(p.stage);
+        }
+      },
+    });
+    app.quit(0);
+    return;
+  }
+
   let lastLog = 0;
   const result = await renderReplay({
     replayPath: opts.input,
@@ -165,6 +241,8 @@ Options:
     showProfile: opts.profile,
     showHeader: opts.header,
     showScoreboard: opts.scoreboard,
+    showWinnerScreen: opts.winnerScreen,
+    showResultScreen: opts.resultScreen,
     splitRounds: opts.splitRounds,
     onProgress: (p) => {
       if (opts.json) {

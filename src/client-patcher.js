@@ -125,6 +125,17 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'bgm_preload'
   );
   replaceOne(
+    /BgmDynSetParam:function\((\w+),(\w+)\)\{if\(null==(\w+)\)return;/,
+    (m) => `BgmDynSetParam:function(${m[1]},${m[2]}){(window.__offlineDynParams??=new Map).set(${m[1]},${m[2]});if(null==${m[3]})return;`,
+    'bgm_dyn_param_remember'
+  );
+  replaceOne(
+    /(\w+)\.primaryGain\.connect\((\w+)\),(\w+)=(\w+),(\w+)=\1,(\w+)\.push\(\1\)/,
+    (m) =>
+      `${m[1]}.primaryGain.connect(${m[2]}),${m[3]}=${m[4]},window.__offlineDynParams?.forEach((v,k)=>{const i=${m[1]}.comp.paramsMapping.get(k);null!=i&&(${m[1]}.params[i]=v)}),${m[5]}=${m[1]},${m[6]}.push(${m[1]})`,
+    'bgm_dyn_param_apply'
+  );
+  replaceOne(
     /async function (\w+)\((\w+),(\w+)\)\{if\(\2\.audioFiles\.has\(\3\)\)return;if\(\2\.currentlyLoading\.has\(\3\)\)return;/,
     (m) => {
       const [fn, a1, a2] = [m[1], m[2], m[3]];
@@ -178,12 +189,12 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   // 11. Optional 3-2-1 countdown before GO! in replay mode (GO! always plays)
   replaceOne(
     /this\.PlayZoomInto\(\),e\.countdown\)\)\{const t=e\.stride\?e\.mission\?500:0:e\.precountdown;/,
-    'this.PlayZoomInto(),(e.countdown||window.__enableReplayCountdown))){const t=e.stride?(e.mission?500:0):(window.__enableReplayCountdown?400:e.precountdown);',
+    'this.PlayZoomInto(),((e.countdown&&!window.__disableReplayCountdown)||window.__enableReplayCountdown))){const t=e.stride?(e.mission?500:0):(window.__enableReplayCountdown?400:(window.__disableReplayCountdown?0:e.precountdown));',
     'countdown_enable'
   );
   replaceOne(
     /for\(let t=e\.countdown_count;t>0;t--\)/,
-    'for(let t=(window.__enableReplayCountdown?3:e.countdown_count);t>0;t--)',
+    'for(let t=(window.__enableReplayCountdown?3:(window.__disableReplayCountdown?0:e.countdown_count));t>0;t--)',
     'countdown_count_3'
   );
 

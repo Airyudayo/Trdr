@@ -1,8 +1,8 @@
 use serde::Serialize;
 use serde_json::Value;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +35,8 @@ pub struct RenderJob {
     pub first_round_countdown: bool,
     pub show_profile: bool,
     pub show_scoreboard: bool,
+    pub show_winner_screen: bool,
+    pub show_result_screen: bool,
     pub show_header: bool,
     pub split_rounds: bool,
 }
@@ -196,6 +198,8 @@ pub fn spawn_render<F>(
         args.push(if job.first_round_countdown { "--first-countdown" } else { "--no-first-countdown" }.to_string());
         args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());
         args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
+        args.push(if job.show_winner_screen { "--winner-screen" } else { "--no-winner-screen" }.to_string());
+        args.push(if job.show_result_screen { "--result-screen" } else { "--no-result-screen" }.to_string());
         if job.show_header {
             args.push("--header".to_string());
         }
@@ -204,6 +208,166 @@ pub fn spawn_render<F>(
         }
 
         run_cli_process(bin, args, cwd, active_child, cancel_flag, emit);
+    });
+}
+
+pub fn stop_preview(
+    preview_child: &Arc<Mutex<Option<Child>>>,
+    preview_stdin: &Arc<Mutex<Option<ChildStdin>>>,
+) {
+    if let Ok(mut sin_guard) = preview_stdin.lock() {
+        if let Some(mut sin) = sin_guard.take() {
+            let _ = writeln!(sin, "{{\"cmd\":\"stop\"}}");
+            let _ = sin.flush();
+        }
+    }
+    if let Ok(mut guard) = preview_child.lock() {
+        if let Some(mut child) = guard.take() {
+            kill_child_tree(&mut child);
+            let _ = child.wait();
+        }
+    }
+}
+
+pub fn send_preview_command(preview_stdin: &Arc<Mutex<Option<ChildStdin>>>, cmd: &Value) -> bool {
+    if let Ok(mut guard) = preview_stdin.lock() {
+        if let Some(sin) = guard.as_mut() {
+            if let Ok(line) = serde_json::to_string(cmd) {
+                if writeln!(sin, "{line}").is_ok() && sin.flush().is_ok() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn spawn_preview<F>(
+    job: RenderJob,
+    preview_child: Arc<Mutex<Option<Child>>>,
+    preview_stdin: Arc<Mutex<Option<ChildStdin>>>,
+    emit: F,
+) where
+    F: Fn(WorkerEvent) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        stop_preview(&preview_child, &preview_stdin);
+
+        let (bin, mut args, cwd) = match find_cli_command() {
+            Ok(v) => v,
+            Err(e) => {
+                emit(WorkerEvent::Error(e));
+                return;
+            }
+        };
+
+        args.push(job.replay_path);
+        args.push("--preview".to_string());
+        args.push("--json".to_string());
+        args.push("--width".to_string());
+        args.push(job.width.to_string());
+        args.push("--height".to_string());
+        args.push(job.height.to_string());
+        if !job.rounds_spec.is_empty() {
+            args.push("--rounds".to_string());
+            args.push(job.rounds_spec);
+        }
+        if !job.appearance_path.is_empty() {
+            args.push("--appearance".to_string());
+            args.push(job.appearance_path);
+        }
+        args.push("--graphics".to_string());
+        args.push(job.graphics_preset);
+        args.push("--bg-opacity".to_string());
+        args.push(job.bg_opacity.to_string());
+        args.push("--board-opacity".to_string());
+        args.push(job.board_opacity.to_string());
+        args.push("--engine-settings".to_string());
+        args.push(job.engine_settings.to_string());
+        args.push(if job.countdown { "--countdown" } else { "--no-countdown" }.to_string());
+        args.push(if job.first_round_countdown { "--first-countdown" } else { "--no-first-countdown" }.to_string());
+        args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());
+        args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
+        args.push(if job.show_winner_screen { "--winner-screen" } else { "--no-winner-screen" }.to_string());
+        args.push(if job.show_result_screen { "--result-screen" } else { "--no-result-screen" }.to_string());
+        if job.show_header {
+            args.push("--header".to_string());
+        }
+
+        let mut cmd = Command::new(&bin);
+        cmd.args(&args)
+            .env_remove("ELECTRON_RUN_AS_NODE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                emit(WorkerEvent::Error(format!("Failed to launch preview engine: {e}")));
+                return;
+            }
+        };
+
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        if let Ok(mut sin_guard) = preview_stdin.lock() {
+            *sin_guard = stdin;
+        }
+        if let Ok(mut guard) = preview_child.lock() {
+            *guard = Some(child);
+        }
+
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        let stderr_buf_clone = stderr_buf.clone();
+        if let Some(err_stream) = stderr {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(err_stream);
+                for line in reader.lines().map_while(Result::ok) {
+                    if let Ok(mut b) = stderr_buf_clone.lock() {
+                        if b.len() < 4096 {
+                            b.push_str(&line);
+                            b.push('\n');
+                        }
+                    }
+                }
+            });
+        }
+
+        if let Some(out_stream) = stdout {
+            let reader = BufReader::new(out_stream);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(json_str) = line.strip_prefix("@@JSON@@") {
+                    if let Ok(v) = serde_json::from_str::<Value>(json_str) {
+                        let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                        if kind == "error" {
+                            let msg = v
+                                .get("message")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("Preview error")
+                                .to_string();
+                            emit(WorkerEvent::Error(msg));
+                        } else {
+                            emit(WorkerEvent::Progress(v));
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Ok(mut sin_guard) = preview_stdin.lock() {
+            *sin_guard = None;
+        }
+        if let Ok(mut guard) = preview_child.lock() {
+            if let Some(mut c) = guard.take() {
+                let _ = c.wait();
+            }
+        }
+        emit(WorkerEvent::Stopped);
     });
 }
 

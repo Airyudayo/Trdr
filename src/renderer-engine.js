@@ -36,6 +36,60 @@ function runFfmpeg(args, cacheDir = null) {
   });
 }
 
+async function assertOutputWritable(absOutput) {
+  const outDir = path.dirname(absOutput);
+  const probe = path.join(outDir, `.trdr-write-test-${process.pid}-${Date.now()}`);
+  try {
+    await fsp.writeFile(probe, '');
+    await fsp.rm(probe, { force: true });
+  } catch (err) {
+    throw new Error(
+      `Can't write to the output folder "${outDir}" (${err.code || err.message}). ` +
+        'Pick another folder, or allow Trdr in Windows Security > Controlled folder access.'
+    );
+  }
+  if (fs.existsSync(absOutput)) {
+    let fh = null;
+    try {
+      fh = await fsp.open(absOutput, 'r+');
+    } catch (err) {
+      throw new Error(
+        `"${path.basename(absOutput)}" is open in another program or read-only (${err.code || err.message}). ` +
+          'Close it (video player, editor, Discord upload) or choose another file name.'
+      );
+    } finally {
+      await fh?.close().catch(() => {});
+    }
+  }
+}
+
+function nextFreePath(absOutput) {
+  const dir = path.dirname(absOutput);
+  const ext = path.extname(absOutput);
+  const base = path.basename(absOutput, ext);
+  for (let n = 2; n < 1000; n++) {
+    const p = path.join(dir, `${base} (${n})${ext}`);
+    if (!fs.existsSync(p)) return p;
+  }
+  return path.join(dir, `${base} (${Date.now()})${ext}`);
+}
+
+async function moveIntoPlace(tmpPath, absOutput) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      await fsp.rm(absOutput, { force: true });
+      await fsp.rename(tmpPath, absOutput);
+      return absOutput;
+    } catch (err) {
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw err;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+  }
+  const alt = nextFreePath(absOutput);
+  await fsp.rename(tmpPath, alt);
+  return alt;
+}
+
 const encoderProbeCache = new Map();
 
 function buildEncoderArgs(encoderName, crf, vaapiDevice = '/dev/dri/renderD128') {
@@ -192,167 +246,8 @@ async function resolveVideoEncoder(ffmpegPath, requested = 'auto', crf = 18, onP
   return { name: 'libx264', fallback, ...buildEncoderArgs('libx264', crf) };
 }
 
-async function renderReplay({
-  replayPath,
-  outputPath,
-  cacheDir,
-  width = 1920,
-  height = 1080,
-  fps = 60,
-  crf = 18,
-  roundsSpec = '',
-  appearancePath = '',
-  graphicsPreset = 'high',
-  encoder = 'auto',
-  bgOpacity = 100,
-  boardOpacity = 85,
-  bgmVolume = 1,
-  sfxVolume = 1,
-  engineSettings = null,
-  countdown = false,
-  firstRoundCountdown = true,
-  showProfile = true,
-  showHeader = false,
-  showScoreboard = true,
-  splitRounds = false,
-  signal = null,
-  onProgress = () => { },
-}) {
-  const parsed = await readReplay(replayPath);
-  const modeLower = String(parsed.mode || '').toLowerCase();
-  const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
-  const countdownAllowed = !isZenith;
-  const effectiveCountdown = countdownAllowed ? Boolean(countdown) : false;
-  const effectiveFirstRoundCountdown = countdownAllowed ? Boolean(firstRoundCountdown) : false;
-  const effectiveScoreboard = !parsed.singleplayer && Boolean(showScoreboard);
-  const appearance = appearancePath ? await readAppearanceFile(appearancePath) : null;
-  const selectedRounds = parseRoundSelection(roundsSpec, parsed.roundCount);
-
-  if (!(await hasPreparedClient(cacheDir))) {
-    onProgress({ stage: 'First-time setup: downloading TETR.IO client...', progress: 0.02 });
-    await prepareClient({ cacheDir, replayPath, onProgress });
-  }
-  await ensureFfmpeg(cacheDir, onProgress);
-
-  const absOutput = path.resolve(outputPath);
-  const outDir = path.dirname(absOutput);
-  await fsp.mkdir(outDir, { recursive: true });
-
-  // Use output directory on disk instead of /tmp (which is tmpfs RAM on Linux)
-  const workDir = await fsp.mkdtemp(path.join(outDir, '.tetrio-render-tmp-'));
-  const videoOnlyMkv = path.join(workDir, 'video.mkv');
-  const rawAudioPath = path.join(workDir, 'audio.f32le');
-
-  let encoderMode = 'ffmpeg-pipe';
-  const audioStream = fs.createWriteStream(rawAudioPath);
-
-  const ffmpegPath = getFfmpegPath(cacheDir);
-  let resolvedEncoder = null;
-  let videoProc = null;
-  let videoStderr = '';
-  let videoProcDone = null;
-
-  function ensureVideoProc(mode = 'ffmpeg-pipe') {
-    if (videoProc) return;
-    if (mode === 'webcodecs') {
-      encoderMode = 'webcodecs';
-      console.log('[Encoder] Using WebCodecs VideoEncoder (GPU) + FFmpeg stream-copy remux');
-      onProgress({ stage: 'Using encoder: WebCodecs (GPU)', encoder: 'webcodecs', progress: 0.02 });
-      videoProc = spawn(
-        ffmpegPath,
-        ['-y', '-fflags', '+genpts', '-f', 'h264', '-r', String(fps), '-i', 'pipe:0', '-c:v', 'copy', videoOnlyMkv],
-        { stdio: ['pipe', 'pipe', 'pipe'] }
-      );
-    } else {
-      encoderMode = 'ffmpeg-pipe';
-      videoProc = spawn(
-        ffmpegPath,
-        [
-          ...resolvedEncoder.inputArgs,
-          '-y',
-          '-f',
-          'rawvideo',
-          '-pix_fmt',
-          'rgba',
-          '-s',
-          `${width}x${height}`,
-          '-r',
-          String(fps),
-          '-i',
-          'pipe:0',
-          ...resolvedEncoder.outputArgs,
-          videoOnlyMkv,
-        ],
-        { stdio: ['pipe', 'pipe', 'pipe'] }
-      );
-    }
-    videoProc.stderr.on('data', (c) => {
-      videoStderr += c.toString();
-    });
-    videoProcDone = new Promise((resolve, reject) => {
-      videoProc.on('error', (err) => reject(new Error(`Failed to launch ffmpeg: ${err.message}`)));
-      videoProc.on('close', (code) => {
-        if (code === 0) resolve();
-        else reject(new Error(`ffmpeg video encoder exited with code ${code}:\n${videoStderr.slice(-1500)}`));
-      });
-    });
-  }
-
-  resolvedEncoder = await resolveVideoEncoder(ffmpegPath, encoder, crf, onProgress);
-  if (String(encoder || 'auto').toLowerCase() === 'libx264' || String(encoder || 'auto').toLowerCase() === 'cpu') {
-    console.log(`[Encoder] Using ${resolvedEncoder.name}`);
-    onProgress({ stage: `Using encoder: ${resolvedEncoder.name}`, encoder: resolvedEncoder.name, progress: 0.02 });
-    ensureVideoProc('ffmpeg-pipe');
-  }
-
-  const videoOverrides = { ...(engineSettings || {}) };
-  if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
-  if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
-    videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
-  }
-
-  const partition = `tetrio-render-${Date.now()}`;
-  const ses = session.fromPartition(partition, { cache: false });
-  await installOfflineClientProtocol(ses, cacheDir, { appearance, graphicsPreset, videoOverrides });
-
-  const onProgressIpc = (_ev, data) => onProgress(data);
-  const onEncoderModeIpc = (_ev, mode) => {
-    if (mode !== 'webcodecs' && !videoProc) {
-      console.log(`[Encoder] Using ${resolvedEncoder.name}${resolvedEncoder.fallback ? ` (fallback from ${encoder})` : ''}`);
-      onProgress({ stage: `Using encoder: ${resolvedEncoder.name}`, encoder: resolvedEncoder.name, progress: 0.02 });
-    }
-    ensureVideoProc(mode);
-  };
-  const onVideoChunkIpc = (_ev, buf) => {
-    ensureVideoProc('webcodecs');
-    return new Promise((resolve) => {
-      if (!videoProc.stdin.write(buf)) {
-        videoProc.stdin.once('drain', resolve);
-      } else {
-        resolve();
-      }
-    });
-  };
-  const onRawFrameIpc = (_ev, buf) => {
-    ensureVideoProc('ffmpeg-pipe');
-    return new Promise((resolve) => {
-      if (!videoProc.stdin.write(buf)) {
-        videoProc.stdin.once('drain', resolve);
-      } else {
-        resolve();
-      }
-    });
-  };
-  const onAudioChunkIpc = (_ev, buf) => {
-    return new Promise((resolve) => {
-      if (!audioStream.write(buf)) {
-        audioStream.once('drain', resolve);
-      } else {
-        resolve();
-      }
-    });
-  };
-  const onCapturePageIpc = async (_ev, payload) => {
+function createCapturePageHandler({ ses, width, height, isZenith }) {
+  return async (_ev, payload) => {
     if (!payload || typeof payload.resultsHtml !== 'string') return null;
     let offWin = null;
     try {
@@ -590,6 +485,7 @@ async function renderReplay({
       return {
         dataUrl: baseDataUrl,
         extraSlices: extraSlices.length > 0 ? extraSlices : undefined,
+        captureW: width,
         targetH,
         actualCssH,
         roundsTop: Number(layoutInfo.roundsTop) || 0,
@@ -607,7 +503,188 @@ async function renderReplay({
       } catch { }
     }
   };
+}
 
+async function renderReplay({
+  replayPath,
+  outputPath,
+  cacheDir,
+  width = 1920,
+  height = 1080,
+  fps = 60,
+  crf = 18,
+  roundsSpec = '',
+  appearancePath = '',
+  graphicsPreset = 'high',
+  encoder = 'auto',
+  bgOpacity = 100,
+  boardOpacity = 85,
+  bgmVolume = 1,
+  sfxVolume = 1,
+  engineSettings = null,
+  countdown = false,
+  firstRoundCountdown = true,
+  showProfile = true,
+  showHeader = false,
+  showScoreboard = true,
+  showWinnerScreen = true,
+  showResultScreen = true,
+  splitRounds = false,
+  signal = null,
+  onProgress = () => { },
+}) {
+  const parsed = await readReplay(replayPath);
+  const modeLower = String(parsed.mode || '').toLowerCase();
+  const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
+  const countdownAllowed = !isZenith;
+  const effectiveCountdown = countdownAllowed ? Boolean(countdown) : false;
+  const effectiveFirstRoundCountdown = countdownAllowed ? Boolean(firstRoundCountdown) : false;
+  const effectiveScoreboard = !parsed.singleplayer && Boolean(showScoreboard);
+  const appearance = appearancePath ? await readAppearanceFile(appearancePath) : null;
+  const selectedRounds = parseRoundSelection(roundsSpec, parsed.roundCount);
+
+  if (!(await hasPreparedClient(cacheDir))) {
+    onProgress({ stage: 'First-time setup: downloading TETR.IO client...', progress: 0.02 });
+    await prepareClient({ cacheDir, replayPath, onProgress });
+  }
+  await ensureFfmpeg(cacheDir, onProgress);
+
+  let absOutput = path.resolve(outputPath);
+  const outDir = path.dirname(absOutput);
+  await fsp.mkdir(outDir, { recursive: true });
+  await assertOutputWritable(absOutput);
+
+  // Use output directory on disk instead of /tmp (which is tmpfs RAM on Linux)
+  const workDir = await fsp.mkdtemp(path.join(outDir, '.tetrio-render-tmp-'));
+  const videoOnlyMkv = path.join(workDir, 'video.mkv');
+  const rawAudioPath = path.join(workDir, 'audio.f32le');
+
+  let encoderMode = 'ffmpeg-pipe';
+  const audioStream = fs.createWriteStream(rawAudioPath);
+
+  const ffmpegPath = getFfmpegPath(cacheDir);
+  let resolvedEncoder = null;
+  let videoProc = null;
+  let videoStderr = '';
+  let videoProcDone = null;
+
+  function ensureVideoProc(mode = 'ffmpeg-pipe') {
+    if (videoProc) return;
+    if (mode === 'webcodecs') {
+      encoderMode = 'webcodecs';
+      console.log('[Encoder] Using WebCodecs VideoEncoder (GPU) + FFmpeg stream-copy remux');
+      onProgress({ stage: 'Using encoder: WebCodecs (GPU)', encoder: 'webcodecs', progress: 0.02 });
+      videoProc = spawn(
+        ffmpegPath,
+        ['-y', '-fflags', '+genpts', '-f', 'h264', '-r', String(fps), '-i', 'pipe:0', '-c:v', 'copy', videoOnlyMkv],
+        { stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+    } else {
+      encoderMode = 'ffmpeg-pipe';
+      videoProc = spawn(
+        ffmpegPath,
+        [
+          ...resolvedEncoder.inputArgs,
+          '-y',
+          '-f',
+          'rawvideo',
+          '-pix_fmt',
+          'rgba',
+          '-s',
+          `${width}x${height}`,
+          '-r',
+          String(fps),
+          '-i',
+          'pipe:0',
+          ...resolvedEncoder.outputArgs,
+          videoOnlyMkv,
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+    }
+    videoProc.stderr.on('data', (c) => {
+      videoStderr += c.toString();
+    });
+    videoProcDone = new Promise((resolve, reject) => {
+      videoProc.on('error', (err) => reject(new Error(`Failed to launch ffmpeg: ${err.message}`)));
+      videoProc.on('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`ffmpeg video encoder exited with code ${code}:\n${videoStderr.slice(-1500)}`));
+      });
+    });
+  }
+
+  resolvedEncoder = await resolveVideoEncoder(ffmpegPath, encoder, crf, onProgress);
+  if (String(encoder || 'auto').toLowerCase() === 'libx264' || String(encoder || 'auto').toLowerCase() === 'cpu') {
+    console.log(`[Encoder] Using ${resolvedEncoder.name}`);
+    onProgress({ stage: `Using encoder: ${resolvedEncoder.name}`, encoder: resolvedEncoder.name, progress: 0.02 });
+    ensureVideoProc('ffmpeg-pipe');
+  }
+
+  const videoOverrides = { ...(engineSettings || {}) };
+  if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
+  if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
+    videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
+  }
+
+  const partition = `tetrio-render-${Date.now()}`;
+  const ses = session.fromPartition(partition, { cache: false });
+  await installOfflineClientProtocol(ses, cacheDir, { appearance, graphicsPreset, videoOverrides });
+
+  const globalFrameCache = new Map();
+  const MAX_GLOBAL_CACHE = 150;
+  let lastGlobalTimeSec = 0;
+  const onProgressIpc = (_ev, data) => {
+    if ((data?.type === 'preview-ready' || data?.type === 'preview-frame') && typeof data.timeSec === 'number' && Number.isFinite(data.timeSec)) {
+      lastGlobalTimeSec = data.timeSec;
+    }
+    if (data?.type === 'preview-frame' && typeof data.timeSec === 'number') {
+      const key = Math.round(data.timeSec * 60);
+      if (globalFrameCache.size >= MAX_GLOBAL_CACHE) {
+        const firstKey = globalFrameCache.keys().next().value;
+        if (firstKey !== undefined) globalFrameCache.delete(firstKey);
+      }
+      globalFrameCache.set(key, data);
+    }
+    onProgress(data);
+  };
+  const onEncoderModeIpc = (_ev, mode) => {
+    if (mode !== 'webcodecs' && !videoProc) {
+      console.log(`[Encoder] Using ${resolvedEncoder.name}${resolvedEncoder.fallback ? ` (fallback from ${encoder})` : ''}`);
+      onProgress({ stage: `Using encoder: ${resolvedEncoder.name}`, encoder: resolvedEncoder.name, progress: 0.02 });
+    }
+    ensureVideoProc(mode);
+  };
+  const onVideoChunkIpc = (_ev, buf) => {
+    ensureVideoProc('webcodecs');
+    return new Promise((resolve) => {
+      if (!videoProc.stdin.write(buf)) {
+        videoProc.stdin.once('drain', resolve);
+      } else {
+        resolve();
+      }
+    });
+  };
+  const onRawFrameIpc = (_ev, buf) => {
+    ensureVideoProc('ffmpeg-pipe');
+    return new Promise((resolve) => {
+      if (!videoProc.stdin.write(buf)) {
+        videoProc.stdin.once('drain', resolve);
+      } else {
+        resolve();
+      }
+    });
+  };
+  const onAudioChunkIpc = (_ev, buf) => {
+    return new Promise((resolve) => {
+      if (!audioStream.write(buf)) {
+        audioStream.once('drain', resolve);
+      } else {
+        resolve();
+      }
+    });
+  };
+  const onCapturePageIpc = createCapturePageHandler({ ses, width, height, isZenith });
   ipcMain.on('render:progress', onProgressIpc);
   ipcMain.on('render:encoder-mode', onEncoderModeIpc);
   ipcMain.handle('render:video-chunk', onVideoChunkIpc);
@@ -630,6 +707,8 @@ async function renderReplay({
       backgroundThrottling: false,
     },
   });
+  win.setContentSize(width, height);
+  win.webContents.setZoomFactor(1);
 
   let aborted = false;
   const onAbort = () => {
@@ -675,6 +754,8 @@ async function renderReplay({
         selectedRounds,
         showHeader,
         showScoreboard: effectiveScoreboard,
+        showWinnerScreen: Boolean(showWinnerScreen),
+        showResultScreen: Boolean(showResultScreen),
         scoreboard: parsed.scoreboard,
         players: parsed.players || [],
         roundCount: parsed.roundCount,
@@ -705,6 +786,7 @@ async function renderReplay({
     const hasAudio = audioStat.size > 0;
     const sampleRate = result.sampleRate || 48000;
 
+    const tmpOutput = path.join(workDir, 'output.mp4');
     if (hasAudio) {
       await runFfmpeg([
         '-y',
@@ -727,10 +809,16 @@ async function renderReplay({
         '-shortest',
         '-movflags',
         '+faststart',
-        absOutput,
+        tmpOutput,
       ], cacheDir);
     } else {
-      await runFfmpeg(['-y', '-i', videoOnlyMkv, '-c:v', 'copy', '-movflags', '+faststart', absOutput], cacheDir);
+      await runFfmpeg(['-y', '-i', videoOnlyMkv, '-c:v', 'copy', '-movflags', '+faststart', tmpOutput], cacheDir);
+    }
+    const requestedOutput = absOutput;
+    absOutput = await moveIntoPlace(tmpOutput, absOutput);
+    if (absOutput !== requestedOutput) {
+      console.warn(`[Render] "${requestedOutput}" was locked; saved as "${absOutput}" instead.`);
+      onProgress({ stage: `Output file was in use, saved as ${path.basename(absOutput)}`, progress: 0.96 });
     }
 
     const roundFiles = [];
@@ -798,7 +886,227 @@ async function renderReplay({
   }
 }
 
+async function previewReplay({
+  replayPath,
+  cacheDir,
+  width = 1920,
+  height = 1080,
+  roundsSpec = '',
+  appearancePath = '',
+  graphicsPreset = 'high',
+  bgOpacity = 100,
+  boardOpacity = 85,
+  engineSettings = null,
+  countdown = false,
+  firstRoundCountdown = true,
+  showProfile = true,
+  showHeader = false,
+  showScoreboard = true,
+  showWinnerScreen = true,
+  showResultScreen = true,
+  onProgress = () => {},
+  registerController = () => {},
+  signal = null,
+}) {
+  if (!hasPreparedClient(cacheDir)) {
+    await prepareClient({ cacheDir, replayPath, onProgress });
+  }
+
+  const parsed = await readReplay(replayPath);
+  const selectedRounds = parseRoundSelection(roundsSpec, parsed.roundCount);
+  const appearance = appearancePath ? await readAppearanceFile(appearancePath) : null;
+  const modeLower = String(parsed.mode || '').toLowerCase();
+  const isZenith = Boolean(parsed.singleplayer && (modeLower === 'zenith' || modeLower === 'zenithex'));
+
+  const fullW = Math.max(320, Math.round(Number(width) || 1920));
+  const fullH = Math.max(180, Math.round(Number(height) || 1080));
+  // Scale preview viewport to max 960px wide while preserving exact aspect ratio
+  const aspect = Math.max(0.2, fullW / fullH);
+  const prevW = Math.min(960, fullW);
+  const prevH = Math.max(180, Math.round(prevW / aspect));
+
+  const videoOverrides = { ...(engineSettings || {}) };
+  if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
+  if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
+    videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
+  }
+
+  const partition = `tetrio-preview-${Date.now()}`;
+  const ses = session.fromPartition(partition, { cache: false });
+  await installOfflineClientProtocol(ses, cacheDir, { appearance, graphicsPreset, videoOverrides });
+
+  const globalFrameCache = new Map();
+  const MAX_GLOBAL_CACHE = 150;
+  let lastGlobalTimeSec = 0;
+  const onProgressIpc = (_ev, data) => {
+    if ((data?.type === 'preview-ready' || data?.type === 'preview-frame') && typeof data.timeSec === 'number' && Number.isFinite(data.timeSec)) {
+      lastGlobalTimeSec = data.timeSec;
+    }
+    if (data?.type === 'preview-frame' && typeof data.timeSec === 'number') {
+      const key = Math.round(data.timeSec * 60);
+      if (globalFrameCache.size >= MAX_GLOBAL_CACHE) {
+        const firstKey = globalFrameCache.keys().next().value;
+        if (firstKey !== undefined) globalFrameCache.delete(firstKey);
+      }
+      globalFrameCache.set(key, data);
+    }
+    onProgress(data);
+  };
+  const onCapturePageIpc = createCapturePageHandler({ ses, width: fullW, height: fullH, isZenith });
+  ipcMain.on('render:progress', onProgressIpc);
+  ipcMain.handle('render:capture-page', onCapturePageIpc);
+
+  const win = new BrowserWindow({
+    width: prevW,
+    height: prevH,
+    show: false,
+    useContentSize: true,
+    enableLargerThanScreen: true,
+    webPreferences: {
+      session: ses,
+      preload: path.join(__dirname, 'preload-tetrio.js'),
+      contextIsolation: false,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false,
+    },
+  });
+  win.setContentSize(prevW, prevH);
+  win.webContents.setZoomFactor(1);
+
+  let stopped = false;
+  const stopPreview = () => {
+    if (stopped) return;
+    stopped = true;
+    try {
+      if (!win.isDestroyed()) {
+        win.webContents.executeJavaScript('window.__previewControl?.stop?.()').catch(() => {});
+        win.destroy();
+      }
+    } catch {}
+  };
+  if (signal) {
+    if (signal.aborted) stopPreview();
+    else signal.addEventListener('abort', stopPreview, { once: true });
+  }
+
+  const runnerSource = await fsp.readFile(path.join(__dirname, 'injected', 'preview-runner.js'), 'utf8');
+  const replayJson = JSON.stringify({ ...parsed.replay, id: null, shortid: null });
+
+  const bootSession = async (initialRound = selectedRounds?.[0] || 1, initialTimeSec = 0) => {
+    if (stopped || win.isDestroyed()) return;
+    win.setMenuBarVisibility(false);
+    await win.loadURL('https://tetr.io/');
+    await win.webContents.insertCSS(HIDE_REPLAY_UI_CSS);
+    await win.webContents.executeJavaScript(`${runnerSource}\n;true;`);
+    return win.webContents.executeJavaScript(
+      `window.__runReplayPreview(${JSON.stringify({
+        replayJson,
+        singleplayer: parsed.singleplayer,
+        isZenith,
+        width: prevW,
+        height: prevH,
+        bgOpacity: Number(bgOpacity),
+        scoreboard: parsed.scoreboard,
+        showScoreboard: Boolean(showScoreboard),
+        showWinnerScreen: Boolean(showWinnerScreen),
+        showResultScreen: Boolean(showResultScreen),
+        showHeader: Boolean(showHeader),
+        showProfile: Boolean(showProfile),
+        players: parsed.players,
+        countdown: Boolean(countdown),
+        firstRoundCountdown: Boolean(firstRoundCountdown),
+        selectedRounds,
+        roundDurations: parsed.roundDurations || [],
+        initialRound,
+        initialTimeSec,
+      })})`
+    );
+  };
+
+  let pendingReload = null;
+  const execCtrl = async (code) => {
+    if (stopped || win.isDestroyed()) return null;
+    try {
+      return await win.webContents.executeJavaScript(code);
+    } catch {
+      return null;
+    }
+  };
+
+  let cacheOutOfSync = false;
+  const seekGlobalImpl = async (timeSec) => {
+    const target = Math.max(0, Number(timeSec) || 0);
+    const key = Math.round(target * 60);
+    const cached = globalFrameCache.get(key);
+    if (cached) {
+      cacheOutOfSync = true;
+      lastGlobalTimeSec = Number(cached.timeSec) || target;
+      onProgress({ ...cached, playing: false });
+      return;
+    }
+    cacheOutOfSync = false;
+    const res = await execCtrl(`window.__previewControl?.seekGlobal?.(${target})`);
+    if (res && res.needsReload) {
+      pendingReload = { round: Number(res.round) || 1, timeSec: Number(res.timeSec) || 0 };
+      await execCtrl('window.__previewControl?.stop?.()');
+    }
+  };
+
+  registerController({
+    play: async () => {
+      if (cacheOutOfSync) {
+        cacheOutOfSync = false;
+        const res = await execCtrl(`window.__previewControl?.seekGlobal?.(${lastGlobalTimeSec})`);
+        if (res && res.needsReload) {
+          pendingReload = { round: Number(res.round) || 1, timeSec: Number(res.timeSec) || 0 };
+          await execCtrl('window.__previewControl?.stop?.()');
+          return;
+        }
+      }
+      return execCtrl('window.__previewControl?.play?.()');
+    },
+    pause: () => execCtrl('window.__previewControl?.pause?.()'),
+    step: (frames = 1) => seekGlobalImpl(Math.max(0, lastGlobalTimeSec + (Number(frames) || 1) / 60)),
+    seek: async (roundNum, timeSec) => {
+      cacheOutOfSync = false;
+      const arg = typeof roundNum === 'string' ? JSON.stringify(roundNum) : (Number(roundNum) || 1);
+      const res = await execCtrl(`window.__previewControl?.seek?.(${arg}, ${Number(timeSec) || 0})`);
+      if (res && res.needsReload) {
+        pendingReload = { round: Number(res.round) || 1, timeSec: Number(res.timeSec) || 0 };
+        await execCtrl('window.__previewControl?.stop?.()');
+      }
+    },
+    seekGlobal: seekGlobalImpl,
+    updateOptions: (opts) => {
+      globalFrameCache.clear();
+      return execCtrl(`window.__previewControl?.updateOptions?.(${JSON.stringify(opts || {})})`);
+    },
+    stop: stopPreview,
+  });
+
+  try {
+    let nextInit = { round: selectedRounds?.[0] || 1, timeSec: 0 };
+    while (!stopped && !win.isDestroyed()) {
+      pendingReload = null;
+      await bootSession(nextInit.round, nextInit.timeSec);
+      if (pendingReload && !stopped && !win.isDestroyed()) {
+        nextInit = pendingReload;
+        continue;
+      }
+      break;
+    }
+  } finally {
+    signal?.removeEventListener('abort', stopPreview);
+    ipcMain.removeListener('render:progress', onProgressIpc);
+    ipcMain.removeHandler('render:capture-page');
+    if (!win.isDestroyed()) win.destroy();
+    await ses.clearCache().catch(() => {});
+  }
+}
+
 module.exports = {
   renderReplay,
+  previewReplay,
 };
 

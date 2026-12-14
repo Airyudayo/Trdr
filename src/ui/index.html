@@ -23,6 +23,7 @@
       <nav class="nav-tabs" role="tablist">
         <div id="tabIndicator" class="tab-indicator"></div>
         <button class="tab-btn active" data-tab="render" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5l11 7-11 7z"/></svg>Render</button>
+        <button class="tab-btn" data-tab="preview" role="tab" aria-hidden="true" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M10 9l5 3-5 3z"/><path d="M8 21h8"/></svg>Preview</button>
         <button class="tab-btn" data-tab="engine" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>Engine</button>
         <button class="tab-btn" data-tab="info" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11v6M12 7v.5M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z"/></svg>Info</button>
       </nav>
@@ -160,6 +161,14 @@
                 <input id="scoreboardCheck" type="checkbox" checked />
                 <span>Show Scoreboard</span>
               </label>
+              <label id="winnerScreenLabel" class="check">
+                <input id="winnerScreenCheck" type="checkbox" checked />
+                <span>Show Winner Screen</span>
+              </label>
+              <label class="check">
+                <input id="resultScreenCheck" type="checkbox" checked />
+                <span>Show Result Screen</span>
+              </label>
               <label class="check">
                 <input id="headerCheck" type="checkbox" />
                 <span>Minimal header</span>
@@ -222,6 +231,57 @@
           </section>
         </div>
       </div>
+    </section>
+
+    <!-- TAB 1B: PREVIEW -->
+    <section id="tab-preview" class="tab-panel">
+      <section class="card preview-card">
+        <div class="preview-head">
+          <div>
+            <h2>Preview</h2>
+            <p id="previewMetaLine" class="muted">Select a replay in Render tab or Search bar to preview with current Engine settings.</p>
+          </div>
+          <div class="preview-head-actions">
+            <span id="previewBadge" class="pill">IDLE</span>
+            <button id="previewLoadBtn" type="button" class="btn btn-primary btn-sm" disabled>Load Preview</button>
+            <button id="previewStopBtn" type="button" class="btn btn-danger btn-sm hidden">Stop</button>
+          </div>
+        </div>
+
+        <div class="monitor-frame preview-viewport">
+          <img id="previewViewportImg" class="hidden" alt="TETR.IO Engine Preview" />
+          <div id="previewPlaceholder" class="monitor-empty">
+            <span id="previewPlaceholderTitle">No active preview</span>
+            <small id="previewPlaceholderSub">Click "Load Preview" to boot TETR.IO engine and scrub frames before rendering</small>
+          </div>
+        </div>
+
+        <div class="preview-scrubber-row">
+          <span id="previewTimeCurrent" class="preview-timecode">00:00.00</span>
+          <div class="preview-seek-wrap">
+            <div id="previewTimelineMarkers" class="preview-timeline-markers" aria-hidden="true"></div>
+            <input id="previewSeekRange" class="preview-seek" type="range" min="0" max="100" step="0.05" value="0" disabled />
+          </div>
+          <span id="previewTimeTotal" class="preview-timecode">00:00.00</span>
+        </div>
+
+        <div class="preview-controls-bar">
+          <div class="preview-transport">
+            <button id="previewPlayBtn" type="button" class="btn btn-primary btn-sm preview-play-btn" disabled>Play</button>
+            <button id="previewBack5Btn" type="button" class="btn btn-secondary btn-sm" title="Back 5s" disabled>-5s</button>
+            <button id="previewStepBackBtn" type="button" class="btn btn-secondary btn-sm" title="Previous frame" disabled>-1f</button>
+            <button id="previewStepFwdBtn" type="button" class="btn btn-secondary btn-sm" title="Next frame" disabled>+1f</button>
+            <button id="previewFwd5Btn" type="button" class="btn btn-secondary btn-sm" title="Forward 5s" disabled>+5s</button>
+          </div>
+
+          <div id="previewRoundsBar" class="preview-rounds"></div>
+        </div>
+
+        <div class="preview-footer-bar">
+          <span id="previewStatusText" class="muted">Ready</span>
+          <span id="previewSettingsSummary" class="muted">1920 × 1080 · High</span>
+        </div>
+      </section>
     </section>
 
     <!-- TAB 2: ENGINE -->

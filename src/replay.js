@@ -135,6 +135,7 @@ async function readReplay(filePath) {
     players,
     rounds,
     roundCount: rounds.length,
+    roundDurations: rounds.map((r) => Math.max(1, r.frames / 60)),
     totalFrames,
     estimatedSeconds,
     scoreboard,
