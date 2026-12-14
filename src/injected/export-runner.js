@@ -1656,8 +1656,33 @@ window.__runReplayExport = async function ({
   let sampleRate = 48000;
 
   if (audioCtx && typeof audioCtx.__renderOfflineMix === 'function') {
-    const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume, sfxVolume });
+    // Multi-round matches: the 1-2 s of game time Trdr spends opening each round is cut from the video
+    // and from the SFX, but the match music keeps playing through it, so cutting it made the music jump.
+    // Mix the music separately on the video's own clock (gaps removed) and add it to the cut SFX.
+    const splitBgm = roundRanges.length > 1;
+    const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume: splitBgm ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;
+    let bgmMix = null;
+    if (splitBgm && bgmVolume > 0) {
+      const segs = roundRanges.map((rr) => {
+        const v0 = rr.startFrame / fps;
+        const dur = (rr.endFrame - rr.startFrame) / fps;
+        return { t0: rr.audioStartSec, t1: rr.audioStartSec + dur, v0, v1: v0 + dur };
+      });
+      const toVideoTime = (t) => {
+        if (t <= segs[0].t0) return segs[0].v0 + (t - segs[0].t0);
+        for (let k = 0; k < segs.length; k++) {
+          const sg = segs[k];
+          if (t <= sg.t1) return sg.v0 + (t - sg.t0);
+          const next = segs[k + 1];
+          if (next && t < next.t0) return sg.v1; // inside a between-rounds gap: hold
+        }
+        const last = segs[segs.length - 1];
+        return last.v1 + (t - last.t1);
+      };
+      const videoSec = segs[segs.length - 1].v1 + 0.1;
+      bgmMix = await audioCtx.__renderOfflineMix(videoSec, { bgmVolume, sfxVolume: 0, mapBgmTime: toVideoTime });
+    }
 
     const chunkSize = 16384;
     let totalAudioSamplesSent = 0;
@@ -1670,9 +1695,19 @@ window.__runReplayExport = async function ({
       for (let offset = startSample; offset < endSample; offset += chunkSize) {
         const len = Math.min(chunkSize, endSample - offset);
         const interleaved = new Float32Array(len * 2);
+        const outBase = totalAudioSamplesSent - (endSample - startSample) + (offset - startSample);
         for (let k = 0; k < len; k++) {
-          interleaved[k * 2] = mix.left[offset + k];
-          interleaved[k * 2 + 1] = mix.right[offset + k];
+          let l = mix.left[offset + k];
+          let r = mix.right[offset + k];
+          if (bgmMix) {
+            const j = outBase + k;
+            if (j < bgmMix.totalSamples) {
+              l = Math.max(-1, Math.min(1, l + bgmMix.left[j]));
+              r = Math.max(-1, Math.min(1, r + bgmMix.right[j]));
+            }
+          }
+          interleaved[k * 2] = l;
+          interleaved[k * 2 + 1] = r;
         }
         await bridge.sendAudioChunk(interleaved);
       }

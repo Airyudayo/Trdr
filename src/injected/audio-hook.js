@@ -217,15 +217,24 @@
       return node;
     }
 
-    async __renderOfflineMix(durationSeconds, { bgmVolume = 1, sfxVolume = 1 } = {}) {
+    async __renderOfflineMix(durationSeconds, { bgmVolume = 1, sfxVolume = 1, mapBgmTime = null } = {}) {
       const sampleRate = this.sampleRate || 48000;
+      // Optional: re-time every BGM event (e.g. timeline time -> video time, skipping the gaps between
+      // rounds) so music that keeps playing across rounds comes out continuous.
+      const mt = typeof mapBgmTime === 'function' ? (t) => (Number.isFinite(t) ? Math.max(0, mapBgmTime(t)) : t) : (t) => t;
+      const mapArgs = (method, args) => {
+        const a = [...args];
+        if (method === 'cancelScheduledValues' || method === 'cancelAndHoldAtTime') a[0] = mt(a[0]);
+        else if (a.length >= 2) a[1] = mt(a[1]);
+        return a;
+      };
       const totalSamples = Math.max(1, Math.ceil(durationSeconds * sampleRate));
       const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
       const nodes = new Map([[0, offline.destination]]);
       const stoppedNodes = new Set();
       const lastStopTime = new Map();
       for (const op of window.__offlineBgmOps) {
-        if (op.type === 'stop') lastStopTime.set(op.id, op.when);
+        if (op.type === 'stop') lastStopTime.set(op.id, mt(op.when));
       }
 
       for (const op of window.__offlineBgmOps) {
@@ -243,7 +252,7 @@
           const n = nodes.get(op.id);
           if (n && n[op.paramName] && typeof n[op.paramName][op.method] === 'function') {
             try {
-              n[op.paramName][op.method](...op.args);
+              n[op.paramName][op.method](...mapArgs(op.method, op.args));
             } catch {}
           }
         } else if (op.type === 'setBuffer') {
@@ -268,14 +277,14 @@
           const g = nodes.get(op.id);
           if (g) {
             try {
-              g.gain.setValueAtTime(op.value, op.time || 0);
+              g.gain.setValueAtTime(op.value, mt(op.time || 0));
             } catch {}
           }
         } else if (op.type === 'param') {
           const g = nodes.get(op.id);
           if (g && typeof g.gain[op.method] === 'function') {
             try {
-              g.gain[op.method](...op.args);
+              g.gain[op.method](...mapArgs(op.method, op.args));
             } catch {}
           }
         } else if (op.type === 'start') {
@@ -283,8 +292,8 @@
           const src = nodes.get(op.id);
           if (src && src.buffer) {
             try {
-              if (op.duration !== undefined) src.start(op.when, op.offset, op.duration);
-              else src.start(op.when, op.offset);
+              if (op.duration !== undefined) src.start(mt(op.when), op.offset, op.duration);
+              else src.start(mt(op.when), op.offset);
             } catch {}
           }
         } else if (op.type === 'stop') {
@@ -292,7 +301,7 @@
           const src = nodes.get(op.id);
           if (src) {
             try {
-              src.stop(lastStopTime.has(op.id) ? lastStopTime.get(op.id) : op.when);
+              src.stop(lastStopTime.has(op.id) ? lastStopTime.get(op.id) : mt(op.when));
               stoppedNodes.add(op.id);
             } catch {}
           }
