@@ -625,6 +625,9 @@ async function renderReplay({
 
   const videoOverrides = { ...(engineSettings || {}) };
   if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
+  // Background Opacity drives TETR.IO's own Video > Background setting, so X% here equals X% in the game
+  // (the game's default is 70%). Previously the game stayed at 70% and the slider only dimmed it further.
+  else if (Number.isFinite(Number(bgOpacity))) videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
   if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
     videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
   }
@@ -929,6 +932,9 @@ async function previewReplay({
 
   const videoOverrides = { ...(engineSettings || {}) };
   if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
+  // Background Opacity drives TETR.IO's own Video > Background setting, so X% here equals X% in the game
+  // (the game's default is 70%). Previously the game stayed at 70% and the slider only dimmed it further.
+  else if (Number.isFinite(Number(bgOpacity))) videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
   if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
     videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
   }

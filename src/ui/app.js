@@ -437,7 +437,7 @@ loadEngineConfig();
 
 resetEngineBtn.addEventListener('click', () => {
   graphicsSelect.value = 'high';
-  bgOpacityRange.value = '100';
+  bgOpacityRange.value = '85';
   boardOpacityRange.value = '85';
   gridOpacityRange.value = '10';
   shadowOpacityRange.value = '15';

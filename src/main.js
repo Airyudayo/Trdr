@@ -32,7 +32,7 @@ function parseCliArgs(argv) {
     appearance: '',
     graphics: 'high',
     encoder: 'auto',
-    bgOpacity: 100,
+    bgOpacity: 85,
     boardOpacity: 85,
     bgmVolume: 1,
     sfxVolume: 1,

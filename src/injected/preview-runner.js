@@ -451,9 +451,6 @@ window.__runReplayPreview = async function ({
     if (window.__zenithPres?._panelSoil?.darkover) {
       window.__zenithPres._panelSoil.darkover.alpha = 0;
     }
-    if (native.app.stage?.children?.length > 0) {
-      native.app.stage.children[0].alpha = Math.max(0, Math.min(1, bgOpacity / 100));
-    }
     centerGameplayStage();
     native.app.renderer.clear();
     native.app.renderer.render(native.app.stage);
@@ -463,7 +460,7 @@ window.__runReplayPreview = async function ({
     ctx.fillRect(0, 0, width, height);
     if (window.__zenithPres) {
       ctx.save();
-      ctx.filter = 'brightness(1.62)';
+      ctx.filter = 'brightness(1.32)';
     }
     ctx.drawImage(native.app.view, 0, 0, native.app.view.width, native.app.view.height, 0, 0, width, height);
     if (window.__zenithPres) ctx.restore();
