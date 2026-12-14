@@ -296,10 +296,16 @@ window.__runReplayExport = async function ({
       }
     };
     visit(stage, 0);
+    // Only compare boards of the same round: during a round change the old round's boards slide out
+    // while the new ones slide in at nearly the same x, so ranking all of them by x made them swap
+    // back and forth. Each board remembers the round it first appeared in; newer rounds stay on top.
+    const gen = window.__trdrBoardGen || 0;
+    const seen = (window.__trdrBoardSeen ??= new WeakMap());
     for (const layer of layers) {
       const boards = layer.children.filter((c) => c && !c.destroyed && c.visible);
+      for (const b of boards) if (!seen.has(b)) seen.set(b, gen);
       if (boards.length < 2) continue;
-      boards.sort((a, b) => a.x - b.x);
+      boards.sort((a, b) => seen.get(a) - seen.get(b) || a.x - b.x);
       boards.forEach((b, rank) => {
         const z = Math.round((Number(b.zIndex) || 0) * 1000) / 1000 + rank * 1e-6;
         if (b.zIndex !== z) b.zIndex = z;
@@ -474,9 +480,20 @@ window.__runReplayExport = async function ({
 
   for (let rIdx = 0; rIdx < targetRounds.length; rIdx++) {
     const roundNum = targetRounds[rIdx];
-    window.__enableReplayCountdown = isZenith ? false : (Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0));
+    // Did TETR.IO's own "next round" flow already open this round (see autoNext below)?
+    const autoAdvanced = !singleplayer && window.__trdrAutoNextInto === roundNum;
+    window.__trdrAutoNextInto = null;
+    if (!autoAdvanced) {
+      window.__enableReplayCountdown = isZenith ? false : (Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0));
+    }
 
-    if (!singleplayer) {
+    if (autoAdvanced) {
+      if (restoreInterRoundBgm) {
+        restoreInterRoundBgm();
+        restoreInterRoundBgm = null;
+      }
+      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // new round: its boards rank above older ones
+    } else if (!singleplayer) {
       let roundBtn = null;
       for (let w = 0; w < 120; w++) {
         const btns = document.querySelectorAll('#multilog .multilog_result');
@@ -495,13 +512,25 @@ window.__runReplayExport = async function ({
         restoreInterRoundBgm();
         restoreInterRoundBgm = null;
       }
+      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // new round: its boards rank above older ones
       roundBtn.click();
     } else {
       startEl.click();
     }
 
+    // When the next rendered round is the very next round of the match, turn on TETR.IO's own
+    // "next round" mode: at the end of this round the game keeps the boards on screen for 1 s and then
+    // opens the next round in the same view, exactly like the original transition. Otherwise (last
+    // round, or a gap in the selected rounds) the replay closes as before.
+    const autoNext = !singleplayer && targetRounds[rIdx + 1] === roundNum + 1;
+    document.getElementById('replaytools_button_nextround')?.classList.toggle('active', autoNext);
+    let nextCountdownSet = false;
+    let rtWasEnabled = false;
+
     // Step only until the replay view opens (#replay is visible), BEFORE the countdown plays
-    for (let i = 0; i < 120; i++) {
+    // (skipped when the game opened this round itself: the view is already open, and stepping here
+    // would drop a frame from the middle of the transition)
+    for (let i = 0; i < (autoAdvanced ? 0 : 120); i++) {
       window.__timeline.step(1000 / 60);
       await Promise.resolve();
       const replayEl = document.getElementById('replay');
@@ -641,10 +670,19 @@ window.__runReplayExport = async function ({
         break;
       }
 
+      if (rt && !rt.classList.contains('disabled')) rtWasEnabled = true;
+      if (autoNext && rtWasEnabled && rt?.classList.contains('disabled') && !nextCountdownSet) {
+        // this round just ended (TETR.IO disables the replay tools); the game will open the next round by
+        // itself 1 s later, so give it the next round's countdown setting now
+        window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
+        nextCountdownSet = true;
+      }
+
       if (!singleplayer && started && dataReplayEl) {
         const curSpans = [...dataReplayEl.querySelectorAll(':scope > span')].map((el) => el.textContent);
         const curRound = Number(curSpans[2] || dataReplayEl.textContent?.match(/round\s+(\d+)/i)?.[1] || roundNum);
         if (curRound !== roundNum) {
+          if (autoNext && curRound === roundNum + 1) window.__trdrAutoNextInto = curRound;
           roundFinished = true;
           break;
         }

@@ -300,10 +300,16 @@ window.__runReplayPreview = async function ({
       }
     };
     visit(stage, 0);
+    // Only compare boards of the same round: during a round change the old round's boards slide out
+    // while the new ones slide in at nearly the same x, so ranking all of them by x made them swap
+    // back and forth. Each board remembers the round it first appeared in; newer rounds stay on top.
+    const gen = window.__trdrBoardGen || 0;
+    const seen = (window.__trdrBoardSeen ??= new WeakMap());
     for (const layer of layers) {
       const boards = layer.children.filter((c) => c && !c.destroyed && c.visible);
+      for (const b of boards) if (!seen.has(b)) seen.set(b, gen);
       if (boards.length < 2) continue;
-      boards.sort((a, b) => a.x - b.x);
+      boards.sort((a, b) => seen.get(a) - seen.get(b) || a.x - b.x);
       boards.forEach((b, rank) => {
         const z = Math.round((Number(b.zIndex) || 0) * 1000) / 1000 + rank * 1e-6;
         if (b.zIndex !== z) b.zIndex = z;
@@ -1097,6 +1103,7 @@ window.__runReplayPreview = async function ({
         await Promise.resolve();
       }
       if (!roundBtn) return false;
+      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // new round: its boards rank above older ones
       roundBtn.click();
     } else {
       startEl.click();
