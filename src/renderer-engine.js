@@ -279,7 +279,7 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
       const extraCss = payload.isProfileModal
         ? `
         html, body { width: 100% !important; height: 100% !important; background: transparent !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
-        .oob_modal.tetra_modal { position: relative !important; top: 0 !important; left: 0 !important; transform: none !important; margin: 24px !important; opacity: 1 !important; animation: none !important; transition: none !important; max-height: none !important; background-color: rgba(36, 62, 37, 0.7) !important; }
+        .oob_modal.tetra_modal { position: relative !important; top: 0 !important; left: 0 !important; transform: none !important; margin: 24px !important; opacity: 1 !important; animation: none !important; transition: none !important; max-height: none !important; background-color: rgba(36, 62, 37, 0.85) !important; }
         .tetra_modal_close, .tetra_modal_action, .tetra_modal_jump { display: none !important; }
       `
         : `
