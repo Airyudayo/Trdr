@@ -371,7 +371,7 @@ window.__runReplayExport = async function ({
     const top = 16 * hk + offsetY; // #referee top: 1em
     const radius = 4 * hk;
     const titleH = 22 * k;
-    const rowGap = 3 * hk;
+    const rowGap = 0; // title and score row form one block
     const rowH = 40 * k;
     const plateW = 176 * k; // fixed 11em
     const sepW = 30 * k;
@@ -386,7 +386,7 @@ window.__runReplayExport = async function ({
     ctx.textBaseline = 'middle';
 
     // Title bar
-    refRoundRect(left, top, fullW, titleH, radius, 'rgba(0, 0, 0, 0.6)');
+    refRoundRect(left, top, fullW, titleH, [radius, radius, 0, 0], 'rgba(0, 0, 0, 0.6)');
     ctx.font = `normal ${16 * k}px ${REF_FONT}`;
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
@@ -398,16 +398,16 @@ window.__runReplayExport = async function ({
       // Trdr gradient: solid dark tint near the score box, fading to transparent outward
       const g = ctx.createLinearGradient(rightSide ? x : x + plateW, 0, rightSide ? x + plateW : x, 0);
       const inner = `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.5 * f)).join(', ')}, ${(0.85 + 0.13 * f).toFixed(3)})`;
+      // dark behind the name (readable on any background), player colour glowing at the outer edge
       g.addColorStop(0, inner);
-      g.addColorStop(0.35, inner);
-      // keep the outer end visible so the plate edge lines up with the title bar
-      g.addColorStop(1, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * (0.5 + 0.5 * f))).join(', ')}, ${(0.3 + 0.1 * f).toFixed(3)})`);
-      refRoundRect(x, y, plateW, rowH, radius, g);
+      g.addColorStop(0.55, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.25)).join(', ')}, 0.7)`);
+      g.addColorStop(1, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.9)).join(', ')}, 0.6)`);
+      refRoundRect(x, y, plateW, rowH, [0, 0, radius, radius], g);
 
       // Score box (pops and brightens on the flash)
       ctx.font = fScore;
       const bw0 = ctx.measureText(String(score)).width + 20 * k;
-      const pop = 1 + 0.08 * f;
+      const pop = 1; // no grow on the score flash (glow/brighten only)
       const bw = bw0 * pop;
       const bh = rowH * pop;
       const bx0 = rightSide ? x : x + plateW - bw0;
