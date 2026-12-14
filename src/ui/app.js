@@ -9,6 +9,14 @@ const doneSettingsBtn = document.getElementById('doneSettingsBtn');
 const themeSelect = document.getElementById('themeSelect');
 const disableBlurCheck = document.getElementById('disableBlurCheck');
 const firstRoundCountdownCheck = document.getElementById('firstRoundCountdownCheck');
+const autoCheckUpdateCheck = document.getElementById('autoCheckUpdateCheck');
+const checkUpdateBtn = document.getElementById('checkUpdateBtn');
+const updateCheckStatus = document.getElementById('updateCheckStatus');
+const updateToast = document.getElementById('updateToast');
+const updateToastTitle = document.getElementById('updateToastTitle');
+const updateToastSub = document.getElementById('updateToastSub');
+const updateToastOpenBtn = document.getElementById('updateToastOpenBtn');
+const updateToastCloseBtn = document.getElementById('updateToastCloseBtn');
 
 function moveTabIndicator(btn) {
   if (!btn || !tabIndicator) return;
@@ -42,6 +50,48 @@ function applyFirstRoundCountdown(enabled) {
 }
 applyFirstRoundCountdown(localStorage.getItem('firstRoundCountdown') !== '0');
 firstRoundCountdownCheck?.addEventListener('change', () => applyFirstRoundCountdown(firstRoundCountdownCheck.checked));
+
+let latestReleaseUrl = 'https://github.com/Airyudayo/Trdr/releases';
+function applyAutoCheckUpdate(enabled) {
+  const on = Boolean(enabled);
+  if (autoCheckUpdateCheck) autoCheckUpdateCheck.checked = on;
+  localStorage.setItem('autoCheckUpdate', on ? '1' : '0');
+}
+applyAutoCheckUpdate(localStorage.getItem('autoCheckUpdate') !== '0');
+autoCheckUpdateCheck?.addEventListener('change', () => applyAutoCheckUpdate(autoCheckUpdateCheck.checked));
+
+async function runUpdateCheck({ silent = false } = {}) {
+  if (!window.api?.checkUpdate) return;
+  if (checkUpdateBtn) checkUpdateBtn.disabled = true;
+  if (!silent && updateCheckStatus) updateCheckStatus.textContent = 'Checking GitHub Releases...';
+  try {
+    const res = await window.api.checkUpdate();
+    if (res?.hasUpdate) {
+      latestReleaseUrl = res.releaseUrl || latestReleaseUrl;
+      if (updateCheckStatus) updateCheckStatus.textContent = `Update available: v${res.latestVersion}`;
+      if (updateToastTitle) updateToastTitle.textContent = `Update available: v${res.latestVersion}`;
+      if (updateToastSub) updateToastSub.textContent = `Current: v${res.currentVersion} · GitHub Release`;
+      updateToast?.classList.remove('hidden');
+    } else {
+      if (updateCheckStatus) {
+        updateCheckStatus.textContent = `Up to date (v${res?.currentVersion || '0.5.0'})`;
+      }
+    }
+  } catch (err) {
+    if (!silent && updateCheckStatus) {
+      updateCheckStatus.textContent = `Check failed: ${err?.message || err}`;
+    }
+  } finally {
+    if (checkUpdateBtn) checkUpdateBtn.disabled = false;
+  }
+}
+
+checkUpdateBtn?.addEventListener('click', () => runUpdateCheck({ silent: false }));
+updateToastOpenBtn?.addEventListener('click', () => window.api?.openExternal?.(latestReleaseUrl));
+updateToastCloseBtn?.addEventListener('click', () => updateToast?.classList.add('hidden'));
+setTimeout(() => {
+  if (autoCheckUpdateCheck?.checked) runUpdateCheck({ silent: true });
+}, 1500);
 
 // Tab switching with a directional slide: the new page enters from below when the
 // target tab sits lower in the sidebar, and from above when it sits higher.

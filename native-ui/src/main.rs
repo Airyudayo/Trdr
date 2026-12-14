@@ -71,6 +71,8 @@ const INIT_SCRIPT: &str = r#"
     previewCommand: (cmd) => invoke('previewCommand', { cmd }),
     stopPreview: () => invoke('stopPreview'),
     openFolder: (filePath) => invoke('openFolder', { filePath }),
+    openExternal: (url) => invoke('openExternal', { url }),
+    checkUpdate: () => invoke('checkUpdate'),
     windowAction: (action) => invoke('windowAction', { action }),
     onProgress: (cb) => {
       progressListeners.add(cb);
@@ -347,6 +349,78 @@ fn handle_ipc_request(
                 worker::open_folder_containing(Path::new(fp));
             }
             send_resolve(&proxy, id, true, Value::Null);
+        }
+        "openExternal" => {
+            if let Some(url) = args.get("url").and_then(|s| s.as_str()) {
+                if url.starts_with("https://") || url.starts_with("http://") {
+                    #[cfg(target_os = "windows")]
+                    let _ = std::process::Command::new("cmd")
+                        .args(["/C", "start", "", url])
+                        .spawn();
+                    #[cfg(target_os = "linux")]
+                    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+                    #[cfg(target_os = "macos")]
+                    let _ = std::process::Command::new("open").arg(url).spawn();
+                }
+            }
+            send_resolve(&proxy, id, true, Value::Null);
+        }
+        "checkUpdate" => {
+            std::thread::spawn(move || {
+                let current = env!("CARGO_PKG_VERSION").to_string();
+                let parse_ver = |v: &str| -> (u32, u32, u32) {
+                    let clean = v.trim().trim_start_matches('v').trim_start_matches('V');
+                    let clean = clean.split('-').next().unwrap_or(clean);
+                    let mut parts = clean.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+                    (
+                        parts.next().unwrap_or(0),
+                        parts.next().unwrap_or(0),
+                        parts.next().unwrap_or(0),
+                    )
+                };
+                let res = ureq::get("https://api.github.com/repos/Airyudayo/Trdr/releases/latest")
+                    .set("User-Agent", &format!("Trdr/{}", current))
+                    .set("Accept", "application/vnd.github+json")
+                    .timeout(std::time::Duration::from_secs(10))
+                    .call();
+                match res {
+                    Ok(resp) => match resp.into_json::<Value>() {
+                        Ok(json_val) => {
+                            let tag = json_val
+                                .get("tag_name")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            let latest = tag.trim_start_matches('v').trim_start_matches('V').to_string();
+                            let html_url = json_val
+                                .get("html_url")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("https://github.com/Airyudayo/Trdr/releases")
+                                .to_string();
+                            let release_name = json_val
+                                .get("name")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or(&tag)
+                                .to_string();
+                            let has_update = !latest.is_empty() && parse_ver(&latest) > parse_ver(&current);
+                            send_resolve(
+                                &proxy,
+                                id,
+                                true,
+                                json!({
+                                    "currentVersion": current,
+                                    "latestVersion": latest,
+                                    "hasUpdate": has_update,
+                                    "releaseUrl": html_url,
+                                    "releaseName": release_name,
+                                }),
+                            );
+                        }
+                        Err(e) => send_resolve(&proxy, id, false, Value::String(format!("Invalid response: {}", e))),
+                    },
+                    Err(e) => send_resolve(&proxy, id, false, Value::String(format!("Request failed: {}", e))),
+                }
+            });
         }
         "windowAction" => {
             let action = args

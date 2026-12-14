@@ -503,10 +503,30 @@
         </div>
       </div>
 
+      <div class="field">
+        <label class="check">
+          <input id="autoCheckUpdateCheck" type="checkbox" checked />
+          <span>Auto check for updates (GitHub)</span>
+        </label>
+        <div class="input-row" style="margin-top: 6px;">
+          <span id="updateCheckStatus" class="muted" style="flex: 1; font-size: 12px;">Not checked yet</span>
+          <button id="checkUpdateBtn" type="button" class="btn btn-secondary btn-sm">Check Now</button>
+        </div>
+      </div>
+
       <div class="actions">
         <button id="doneSettingsBtn" class="btn btn-accent">Done</button>
       </div>
     </div>
+  </div>
+
+  <div id="updateToast" class="update-toast hidden" role="status" aria-live="polite">
+    <div class="update-toast-text">
+      <strong id="updateToastTitle">Update available</strong>
+      <span id="updateToastSub">New version on GitHub</span>
+    </div>
+    <button id="updateToastOpenBtn" type="button" class="btn btn-accent btn-sm">Download</button>
+    <button id="updateToastCloseBtn" type="button" class="icon-btn" title="Dismiss" aria-label="Dismiss">✕</button>
   </div>
 
   <script src="app.js"></script>
