@@ -372,6 +372,8 @@ async function renderReplay({
           offscreen: true,
         },
       });
+      offWin.setContentSize(width, height);
+      offWin.webContents.setZoomFactor(1);
       let latestImage = null;
       offWin.webContents.on('paint', (_e, _dirty, image) => {
         if (image && !image.isEmpty()) latestImage = image;
@@ -455,6 +457,17 @@ async function renderReplay({
           if (${payload.isFullStats && Number(payload.forcedTop) > 0 ? 'true' : 'false'} && resEl) {
             const curZ = parseFloat(getComputedStyle(resEl).zoom) || 0.66;
             resEl.style.setProperty('padding-top', Math.round(${Number(payload.forcedTop) || 0} / curZ) + 'px', 'important');
+            const fb = [...resEl.children].find((c) => {
+              const r = c.getBoundingClientRect();
+              return r.height > 4 && r.width > 4;
+            }) || resEl.querySelector('.scroller_block');
+            if (fb) {
+              const delta = ${Number(payload.forcedTop) || 0} - fb.getBoundingClientRect().top;
+              if (Math.abs(delta) > 0.5) {
+                const curPad = parseFloat(getComputedStyle(resEl).paddingTop) || 0;
+                resEl.style.setProperty('padding-top', Math.max(0, Math.round(curPad + delta / curZ)) + 'px', 'important');
+              }
+            }
           }
           const cssW = window.innerWidth || ${width};
           const cssH = window.innerHeight || ${height};
@@ -481,7 +494,14 @@ async function renderReplay({
           const mlZoom = el ? (parseFloat(getComputedStyle(el).zoom) || 1) : 1;
           const rootFontPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
           const resFontPx = resEl ? (parseFloat(getComputedStyle(resEl).fontSize) || 16) : 16;
-          const firstBlock = resEl ? resEl.querySelector('.scroller_block') : null;
+          const visibleChildren = resEl
+            ? [...resEl.children].filter((c) => {
+                const r = c.getBoundingClientRect();
+                return r.height > 4 && r.width > 4;
+              })
+            : [];
+          const firstBlock = visibleChildren[0] || (resEl ? resEl.querySelector('.scroller_block') : null);
+          const lastBlock = visibleChildren.length > 0 ? visibleChildren[visibleChildren.length - 1] : null;
           const topOffset = firstBlock ? Math.max(0, Math.round(firstBlock.getBoundingClientRect().top)) : 0;
           const allRows = document.querySelectorAll('#multilog .multilog_result');
           const lastRow = allRows.length > 0 ? allRows[allRows.length - 1] : null;
@@ -490,7 +510,9 @@ async function renderReplay({
             lastRow ? Math.ceil(lastRow.getBoundingClientRect().bottom) : 0
           ) + Math.max(56, rawFooterH + 20);
           const rawFullH = ${payload.isFullStats ? 'true' : 'false'} && resEl
-            ? Math.ceil(Math.max(resEl.getBoundingClientRect().height, resEl.scrollHeight * fullZoom)) + 64
+            ? (lastBlock
+                ? Math.ceil(lastBlock.getBoundingClientRect().bottom + 24)
+                : Math.ceil(Math.max(resEl.getBoundingClientRect().height, resEl.scrollHeight * fullZoom)) + 24)
             : (${isZenith ? 'true' : 'false'} ? cssH : (el ? Math.max(Math.ceil(el.scrollHeight * mlZoom), mlBottom) : cssH));
           return {
             cssW,
@@ -513,17 +535,19 @@ async function renderReplay({
       const maxCapCss = payload.isFullStats ? cssH * 6 : cssH * 4;
       const targetCssH = Math.max(cssH, Math.min(maxCapCss, Number(layoutInfo.rawFullH) || cssH));
       const targetH = Math.max(height, Math.round(targetCssH * (width / cssW)));
-      if (targetCssH > cssH) {
-        latestImage = null;
-        offWin.setContentSize(cssW, targetCssH);
-        await offWin.webContents
-          .executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
-          .catch(() => {});
+      const resizeForTall = !payload.isFullStats;
+      const expectedCssH = resizeForTall ? targetCssH : cssH;
+      if ((resizeForTall && targetCssH > cssH) || cssW !== width) {
+        offWin.setContentSize(width, expectedCssH);
       }
+      await offWin.webContents
+        .executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 120))))')
+        .catch(() => {});
+      latestImage = null;
       offWin.webContents.invalidate();
       for (let i = 0; i < 20; i++) {
-        const imgScale = latestImage ? (latestImage.getSize().width / cssW) : 1;
-        if (latestImage && latestImage.getSize().height >= Math.round(targetCssH * imgScale)) break;
+        const imgScale = latestImage ? (latestImage.getSize().width / width) : 1;
+        if (latestImage && latestImage.getSize().height >= Math.round(expectedCssH * imgScale)) break;
         await new Promise((r) => setTimeout(r, 40));
       }
       if (!latestImage || latestImage.isEmpty()) return null;
@@ -537,8 +561,16 @@ async function renderReplay({
         for (let offset = stepH; offset < targetCssH; offset += stepH) {
           await offWin.webContents
             .executeJavaScript(`new Promise((resolve) => {
-              const target = document.querySelector('#multilogview .right_scroller') || document.getElementById('multilogview') || document.getElementById('results');
-              if (target) target.style.setProperty('margin-top', '-${offset}px', 'important');
+              const resEl = document.getElementById('results');
+              const target = document.querySelector('#multilogview .right_scroller') || document.getElementById('multilogview') || resEl;
+              if (target) {
+                const z = parseFloat(getComputedStyle(target).zoom) || 1;
+                if (target === resEl) {
+                  target.style.setProperty('top', (-${offset} / z) + 'px', 'important');
+                } else {
+                  target.style.setProperty('margin-top', (-${offset} / z) + 'px', 'important');
+                }
+              }
               const ft = document.getElementById('footer');
               if (ft) ft.style.setProperty('display', 'none', 'important');
               requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 60)));

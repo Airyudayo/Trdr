@@ -482,16 +482,45 @@ window.__runReplayExport = async function ({
       await Promise.allSettled([...window.__offlineBgmJobs]);
     }
 
-    // Wait for initial Zenith background textures to finish loading/decoding before capturing Frame 1
-    if (window.__zenithPres?._panelSoil?.root?._hasUnloadedTextures) {
-      const texDeadline = window.__timeline.wallNow() + 15000;
-      while (
-        window.__zenithPres?._panelSoil?.root?._hasUnloadedTextures &&
-        window.__timeline.wallNow() < texDeadline
-      ) {
+    // Wait for initial PixiJS & Zenith textures to finish loading/decoding before capturing Frame 1
+    const failedBaseTextures = new WeakSet();
+    const hasUnloadedTextures = () => {
+      if (window.__zenithPres?._panelSoil?.root?._hasUnloadedTextures) return true;
+      const cache = native.pixi?.utils?.BaseTextureCache;
+      if (cache) {
+        for (const key in cache) {
+          const bt = cache[key];
+          if (!bt || bt.destroyed || bt.valid || failedBaseTextures.has(bt)) continue;
+          const res = bt.resource;
+          if (!res) continue;
+          const src = res.source;
+          if (src && typeof HTMLImageElement !== 'undefined' && src instanceof HTMLImageElement) {
+            if (src.complete && src.naturalWidth === 0) {
+              failedBaseTextures.add(bt);
+              continue;
+            }
+            return true;
+          }
+          if (res.url || res.src || res.bitmap === null) return true;
+        }
+      }
+      return false;
+    };
+    const waitForTextures = async (timeoutMs = 10000) => {
+      if (!hasUnloadedTextures()) return;
+      const deadline = window.__timeline.wallNow() + timeoutMs;
+      while (hasUnloadedTextures() && window.__timeline.wallNow() < deadline) {
         await window.__timeline.yield();
       }
-    }
+      const cache = native.pixi?.utils?.BaseTextureCache;
+      if (cache) {
+        for (const key in cache) {
+          const bt = cache[key];
+          if (bt && !bt.destroyed && !bt.valid) failedBaseTextures.add(bt);
+        }
+      }
+    };
+    await waitForTextures(15000);
 
     if (!pixiDetached) {
       native.app.ticker.remove(native.app.render, native.app);
@@ -504,6 +533,40 @@ window.__runReplayExport = async function ({
 
     const roundStartFrame = encodedCount;
     const audioStartSec = window.__timeline.seconds;
+    const isFinalRound = rIdx === targetRounds.length - 1 && (singleplayer || roundNum === roundCount);
+    const shouldDeferResultBgm = isFinalRound && !singleplayer && Boolean(scoreboard?.final);
+    let deferredResultBgm = null;
+    let deferredResultBgmIsRandom = false;
+    const origBgmPlaySmoothly = native.audio?.BgmPlaySmoothly;
+    const origBgmPlaySmoothlyWithRandom = native.audio?.BgmPlaySmoothlyWithRandom;
+    let bgmDeferredWrapped = false;
+    const ensureResultBgmDeferred = () => {
+      if (!shouldDeferResultBgm || bgmDeferredWrapped || !native.audio) return;
+      bgmDeferredWrapped = true;
+      if (typeof origBgmPlaySmoothly === 'function') {
+        native.audio.BgmPlaySmoothly = (track) => {
+          deferredResultBgm = track;
+          deferredResultBgmIsRandom = false;
+        };
+      }
+      if (typeof origBgmPlaySmoothlyWithRandom === 'function') {
+        native.audio.BgmPlaySmoothlyWithRandom = (track) => {
+          deferredResultBgm = track;
+          deferredResultBgmIsRandom = true;
+        };
+      }
+    };
+    const restoreResultBgm = () => {
+      if (!bgmDeferredWrapped || !native.audio) return;
+      if (typeof origBgmPlaySmoothly === 'function') {
+        native.audio.BgmPlaySmoothly = origBgmPlaySmoothly;
+      }
+      if (typeof origBgmPlaySmoothlyWithRandom === 'function') {
+        native.audio.BgmPlaySmoothlyWithRandom = origBgmPlaySmoothlyWithRandom;
+      }
+      bgmDeferredWrapped = false;
+    };
+
     let started = false;
     let roundFinished = false;
     let simulationSteps = 0;
@@ -541,6 +604,10 @@ window.__runReplayExport = async function ({
         }
       }
 
+      if (shouldDeferResultBgm && started && (!rt || (!rt.classList.contains('disabled') && !rt.classList.contains('hidden')))) {
+        ensureResultBgmDeferred();
+      }
+
       // Let microtasks settle deterministically and wait for any newly triggered BGM fetch/decode
       for (let s = 0; s < 2; s++) await Promise.resolve();
       for (let pass = 0; pass < 3 && window.__offlineBgmJobs?.size; pass++) {
@@ -554,6 +621,10 @@ window.__runReplayExport = async function ({
       }
       if (bgOpacity < 100 && native.app.stage?.children?.length > 0) {
         native.app.stage.children[0].alpha = Math.max(0, Math.min(1, bgOpacity / 100));
+      }
+
+      if (i < 60) {
+        await waitForTextures(8000);
       }
 
       // Render Pixi stage to WebGL canvas synchronously (with clearBeforeRender = true)
@@ -713,7 +784,7 @@ window.__runReplayExport = async function ({
       }
     }
 
-    const audioEndSec = window.__timeline.seconds;
+    const audioEndSec = audioStartSec + (encodedCount - roundStartFrame) / fps;
     roundRanges.push({
       round: roundNum,
       startFrame: roundStartFrame,
@@ -724,16 +795,9 @@ window.__runReplayExport = async function ({
     if (!roundFinished) finishedAll = false;
 
     // Play TETR.IO's built-in victory SFX + render TETR.IO's exact #victory CSS @keyframes animation
-    const isFinalRound = rIdx === targetRounds.length - 1 && (singleplayer || roundNum === roundCount);
-    let deferredResultBgm = null;
-    if (isFinalRound && !singleplayer && scoreboard?.final) {
+    if (shouldDeferResultBgm) {
       const finalInfo = scoreboard.final;
-      const origBgmPlaySmoothly = native.audio?.BgmPlaySmoothly;
-      if (native.audio && typeof origBgmPlaySmoothly === 'function') {
-        native.audio.BgmPlaySmoothly = (track) => {
-          deferredResultBgm = track;
-        };
-      }
+      ensureResultBgmDeferred();
       try {
         native.audio?.BgmFadeOut?.(0.5);
         native.audio?.SePlay?.('victory');
@@ -954,15 +1018,15 @@ window.__runReplayExport = async function ({
           await window.__timeline.yield();
         }
       }
-      roundRanges[roundRanges.length - 1].endFrame = encodedCount;
-      roundRanges[roundRanges.length - 1].audioEndSec = window.__timeline.seconds;
-      if (native.audio && typeof origBgmPlaySmoothly === 'function') {
-        native.audio.BgmPlaySmoothly = origBgmPlaySmoothly;
-      }
+      const lastRange = roundRanges[roundRanges.length - 1];
+      lastRange.endFrame = encodedCount;
+      lastRange.audioEndSec = lastRange.audioStartSec + (encodedCount - lastRange.startFrame) / fps;
+      restoreResultBgm();
     }
 
     // Render TETR.IO #results screen (populated by engine DOM) with right-to-left slide animation
     if (isFinalRound) {
+      restoreResultBgm();
       if (window.__zenithPres) {
         window.__zenithPres.primary = null;
         if (window.__zenithPres.multiplex?.games) {
@@ -975,7 +1039,11 @@ window.__runReplayExport = async function ({
       try {
         native.audio?.SePlay?.('showscore');
         if (deferredResultBgm) {
-          native.audio?.BgmPlaySmoothly?.(deferredResultBgm);
+          if (deferredResultBgmIsRandom) {
+            native.audio?.BgmPlaySmoothlyWithRandom?.(deferredResultBgm);
+          } else {
+            native.audio?.BgmPlaySmoothly?.(deferredResultBgm);
+          }
         }
       } catch { }
 
@@ -1541,8 +1609,9 @@ window.__runReplayExport = async function ({
           await window.__timeline.yield();
         }
       }
-      roundRanges[roundRanges.length - 1].endFrame = encodedCount;
-      roundRanges[roundRanges.length - 1].audioEndSec = window.__timeline.seconds;
+      const lastRange = roundRanges[roundRanges.length - 1];
+      lastRange.endFrame = encodedCount;
+      lastRange.audioEndSec = lastRange.audioStartSec + (encodedCount - lastRange.startFrame) / fps;
     }
   }
 
@@ -1579,9 +1648,13 @@ window.__runReplayExport = async function ({
     sampleRate = mix.sampleRate;
 
     const chunkSize = 16384;
+    let totalAudioSamplesSent = 0;
     for (const rr of roundRanges) {
+      const targetCumulativeSamples = Math.round((rr.endFrame / fps) * sampleRate);
+      const neededSamples = Math.max(0, targetCumulativeSamples - totalAudioSamplesSent);
       const startSample = Math.max(0, Math.round(rr.audioStartSec * sampleRate));
-      const endSample = Math.min(mix.totalSamples, Math.round(rr.audioEndSec * sampleRate));
+      const endSample = Math.min(mix.totalSamples, startSample + neededSamples);
+      totalAudioSamplesSent += Math.max(0, endSample - startSample);
       for (let offset = startSample; offset < endSample; offset += chunkSize) {
         const len = Math.min(chunkSize, endSample - offset);
         const interleaved = new Float32Array(len * 2);
