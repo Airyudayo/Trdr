@@ -504,11 +504,16 @@
       </div>
 
       <div class="field">
+        <label>Trdr Updates (GitHub Releases)</label>
         <label class="check">
           <input id="autoCheckUpdateCheck" type="checkbox" checked />
-          <span>Auto check for updates (GitHub)</span>
+          <span>Automatic check for updates</span>
         </label>
-        <div class="input-row" style="margin-top: 6px;">
+        <label class="check" style="margin-top: 6px;">
+          <input id="showUpToDateToastCheck" type="checkbox" checked />
+          <span>Show "Up to date" notification</span>
+        </label>
+        <div class="input-row" style="margin-top: 8px;">
           <span id="updateCheckStatus" class="muted" style="flex: 1; font-size: 12px;">Not checked yet</span>
           <button id="checkUpdateBtn" type="button" class="btn btn-secondary btn-sm">Check Now</button>
         </div>

@@ -10,6 +10,7 @@ const themeSelect = document.getElementById('themeSelect');
 const disableBlurCheck = document.getElementById('disableBlurCheck');
 const firstRoundCountdownCheck = document.getElementById('firstRoundCountdownCheck');
 const autoCheckUpdateCheck = document.getElementById('autoCheckUpdateCheck');
+const showUpToDateToastCheck = document.getElementById('showUpToDateToastCheck');
 const checkUpdateBtn = document.getElementById('checkUpdateBtn');
 const updateCheckStatus = document.getElementById('updateCheckStatus');
 const updateToast = document.getElementById('updateToast');
@@ -52,6 +53,7 @@ applyFirstRoundCountdown(localStorage.getItem('firstRoundCountdown') !== '0');
 firstRoundCountdownCheck?.addEventListener('change', () => applyFirstRoundCountdown(firstRoundCountdownCheck.checked));
 
 let latestReleaseUrl = 'https://github.com/Airyudayo/Trdr/releases';
+let updateToastHideTimer = null;
 function applyAutoCheckUpdate(enabled) {
   const on = Boolean(enabled);
   if (autoCheckUpdateCheck) autoCheckUpdateCheck.checked = on;
@@ -60,10 +62,40 @@ function applyAutoCheckUpdate(enabled) {
 applyAutoCheckUpdate(localStorage.getItem('autoCheckUpdate') !== '0');
 autoCheckUpdateCheck?.addEventListener('change', () => applyAutoCheckUpdate(autoCheckUpdateCheck.checked));
 
+function applyShowUpToDateToast(enabled) {
+  const on = Boolean(enabled);
+  if (showUpToDateToastCheck) showUpToDateToastCheck.checked = on;
+  localStorage.setItem('showUpToDateToast', on ? '1' : '0');
+}
+applyShowUpToDateToast(localStorage.getItem('showUpToDateToast') !== '0');
+showUpToDateToastCheck?.addEventListener('change', () => applyShowUpToDateToast(showUpToDateToastCheck.checked));
+
+function showUpdateToast() {
+  if (!updateToast) return;
+  updateToast.classList.remove('hidden');
+  void updateToast.offsetWidth;
+  updateToast.classList.add('is-visible');
+}
+
+function hideUpdateToast() {
+  if (!updateToast) return;
+  updateToast.classList.remove('is-visible');
+}
+
+updateToast?.addEventListener('transitionend', (e) => {
+  if (e.propertyName === 'transform' && !updateToast.classList.contains('is-visible')) {
+    updateToast.classList.add('hidden');
+  }
+});
+
 async function runUpdateCheck({ silent = false } = {}) {
   if (!window.api?.checkUpdate) return;
   if (checkUpdateBtn) checkUpdateBtn.disabled = true;
   if (!silent && updateCheckStatus) updateCheckStatus.textContent = 'Checking GitHub Releases...';
+  if (updateToastHideTimer) {
+    clearTimeout(updateToastHideTimer);
+    updateToastHideTimer = null;
+  }
   try {
     const res = await window.api.checkUpdate();
     if (res?.hasUpdate) {
@@ -71,10 +103,21 @@ async function runUpdateCheck({ silent = false } = {}) {
       if (updateCheckStatus) updateCheckStatus.textContent = `Update available: v${res.latestVersion}`;
       if (updateToastTitle) updateToastTitle.textContent = `Update available: v${res.latestVersion}`;
       if (updateToastSub) updateToastSub.textContent = `Current: v${res.currentVersion} · GitHub Release`;
-      updateToast?.classList.remove('hidden');
+      updateToastOpenBtn?.classList.remove('hidden');
+      showUpdateToast();
     } else {
+      const curVer = res?.currentVersion || '0.5.0';
       if (updateCheckStatus) {
-        updateCheckStatus.textContent = `Up to date (v${res?.currentVersion || '0.5.0'})`;
+        updateCheckStatus.textContent = `Up to date (v${curVer})`;
+      }
+      if (showUpToDateToastCheck?.checked || !silent) {
+        if (updateToastTitle) updateToastTitle.textContent = 'Trdr is up to date';
+        if (updateToastSub) updateToastSub.textContent = `Latest version: v${curVer}`;
+        updateToastOpenBtn?.classList.add('hidden');
+        showUpdateToast();
+        updateToastHideTimer = setTimeout(() => {
+          hideUpdateToast();
+        }, 5000);
       }
     }
   } catch (err) {
@@ -88,7 +131,7 @@ async function runUpdateCheck({ silent = false } = {}) {
 
 checkUpdateBtn?.addEventListener('click', () => runUpdateCheck({ silent: false }));
 updateToastOpenBtn?.addEventListener('click', () => window.api?.openExternal?.(latestReleaseUrl));
-updateToastCloseBtn?.addEventListener('click', () => updateToast?.classList.add('hidden'));
+updateToastCloseBtn?.addEventListener('click', () => hideUpdateToast());
 setTimeout(() => {
   if (autoCheckUpdateCheck?.checked) runUpdateCheck({ silent: true });
 }, 1500);

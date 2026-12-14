@@ -339,7 +339,7 @@ window.__runReplayExport = async function ({
   const drawMatchScoreboard = ({ s1, s2, flashSide = 0, flashElapsedSec = 999, offsetY = 0, alpha = 1 }) => {
     if (alpha <= 0.005) return;
     const hk = height / 1080;
-    const k = 1.25 * hk; // Game+ scale
+    const k = 1.00 * hk; // Game+ scale
     const cx = width / 2;
     const top = 16 * hk + offsetY; // #referee top: 1em
     const radius = 4 * hk;
