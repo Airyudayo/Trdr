@@ -1793,7 +1793,7 @@ if (typeof window.api?.windowAction === 'function') {
       btn.type = 'button';
       btn.className = 'range-step';
       btn.textContent = label;
-      btn.title = delta < 0 ? 'Decrease by 1' : 'Increase by 1';
+      btn.setAttribute('aria-label', delta < 0 ? 'Decrease' : 'Increase');
       const nudge = () => {
         const min = Number(input.min) || 0;
         const max = Number(input.max) || 100;
