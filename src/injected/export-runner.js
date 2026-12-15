@@ -517,6 +517,27 @@ window.__runReplayExport = async function ({
     const autoNext = !singleplayer && targetRounds[rIdx + 1] === roundNum + 1;
     document.getElementById('replaytools_button_nextround')?.classList.toggle('active', autoNext);
     let nextCountdownSet = false;
+    let roundEndFrame = -1;
+    const boardsStillShowing = () => {
+      const stage = native.app?.stage;
+      if (!stage) return false;
+      const screenH = native.app.screen?.height || height;
+      let showing = false;
+      const visit = (node, depth) => {
+        if (!node?.children || depth > 3 || showing) return;
+        for (const c of node.children) {
+          if (c && (c.name === 'gSceneBG' || c.name === 'gSceneFG')) {
+            for (const b of c.children) {
+              if (!b || b.destroyed || !b.visible || b.alpha <= 0.02) continue;
+              const bnd = b.getBounds();
+              if (bnd.bottom > 0 && bnd.top < screenH) showing = true;
+            }
+          } else visit(c, depth + 1);
+        }
+      };
+      visit(stage, 0);
+      return showing;
+    };
     let rtWasEnabled = false;
 
     // Step only until the replay view opens (#replay is visible), BEFORE the countdown plays
@@ -656,9 +677,22 @@ window.__runReplayExport = async function ({
         started = true;
       }
 
-      if (started && ((rt && rt.classList.contains('hidden')) || (replayEl && replayEl.classList.contains('hidden')))) {
-        roundFinished = true;
-        break;
+      const replayClosed = (rt && rt.classList.contains('hidden')) || (replayEl && replayEl.classList.contains('hidden'));
+      if (started && replayClosed) {
+        // Last round with winner screen: let the surviving board finish fading out first
+        if (shouldShowWinnerScreen) {
+          if (roundEndFrame < 0) roundEndFrame = i;
+          const waited = (i - roundEndFrame) / fps;
+          if (waited < 3.5 && boardsStillShowing()) {
+            // keep capturing
+          } else {
+            roundFinished = true;
+            break;
+          }
+        } else {
+          roundFinished = true;
+          break;
+        }
       }
 
       if (rt && !rt.classList.contains('disabled')) rtWasEnabled = true;
