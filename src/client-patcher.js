@@ -259,6 +259,26 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'b2b_stuck_surge_position'
   );
 
+  // 15. Bigger B2B counter for Season 1 rules (chaining, no surge)
+  replaceOne(
+    /(new \w+\.generic\.ns\.b2b\(this,\{texture:new (\w+)\.Texture\(t,new \2\.Rectangle\(2,214,92,92\)\),font_opts:\{\},size:)22(,y:220\}\))/,
+    (m) => `${m[1]}(this.S.setoptions.b2bchaining&&!this.S.setoptions.b2bcharging?30:22)${m[3]}`,
+    'b2b_season1_size'
+  );
+
+  // 16. Expose TETR.IO's "apply settings" & "rebuild filters" so the Engine preview can change settings live
+  //     (background, invert, bloom, chromatic aberration are only applied by these). Optional: skipped if not found.
+  for (const [pattern, hook] of [
+    [/function (\w+)\(\)\{if\(\w+\(\),\w+\.handling\.arr=parseFloat\(/g, '__trdrApplySettings'],
+    [/function (\w+)\(\)\{if\((\w+)\)\{if\("ultra"!==\w+\.video\.graphics\)return \2\.filters=null/g, '__trdrRebuildFilters'],
+  ]) {
+    const found = [...source.matchAll(pattern)];
+    if (found.length !== 1) continue;
+    const m = found[0];
+    const inject = `window.${hook}=()=>${m[1]}();`;
+    source = source.slice(0, m.index) + inject + source.slice(m.index);
+  }
+
   return source;
 }
 

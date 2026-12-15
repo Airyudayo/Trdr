@@ -4,7 +4,7 @@ const fsp = require('node:fs/promises');
 const { app, BrowserWindow, ipcMain, dialog, shell, net } = require('electron');
 const { hasPreparedClient, prepareClient } = require('./client-cache');
 const { readReplay } = require('./replay');
-const { renderReplay, previewReplay } = require('./renderer-engine');
+const { renderReplay, createClipServer } = require('./renderer-engine');
 
 // Ensure WebGL & autoplay work reliably in headless/hidden render windows
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -45,7 +45,8 @@ function parseCliArgs(argv) {
     winnerScreen: true,
     resultScreen: true,
     splitRounds: false,
-    previewMode: false,
+    clip: null,
+    clipServer: false,
     setupOnly: false,
     json: false,
   };
@@ -86,7 +87,12 @@ function parseCliArgs(argv) {
     else if (a === '--result-screen') opts.resultScreen = true;
     else if (a === '--header') opts.header = true;
     else if (a === '--split-rounds') opts.splitRounds = true;
-    else if (a === '--preview') opts.previewMode = true;
+    else if (a === '--clip-server') opts.clipServer = true;
+    else if (a === '--clip') {
+      // --clip <round>:<startSec>:<durSec>
+      const [r, s, d] = String(rest[++i] || '').split(':').map(Number);
+      if (Number.isFinite(s)) opts.clip = { round: Number.isFinite(r) ? r : 1, startSec: s, durSec: Number.isFinite(d) ? d : 3 };
+    }
     else if (a === '--setup') opts.setupOnly = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
@@ -99,7 +105,7 @@ function parseCliArgs(argv) {
 }
 
 async function runCli(opts) {
-  if (opts.help || (!opts.setupOnly && !opts.input)) {
+  if (opts.help || (!opts.setupOnly && !opts.clipServer && !opts.input)) {
     console.log(`
 Trdr — TETR.IO Renderer (uses TETR.IO engine with replay UI removed)
 
@@ -150,95 +156,47 @@ Options:
     return;
   }
 
-  if (opts.previewMode) {
-    let controller = null;
-    const abortCtrl = new AbortController();
-    const handleControlLine = (line) => {
+  if (opts.clipServer) {
+    // Engine-tab preview: stays running, renders clips on request (commands over a local TCP port)
+    const server = createClipServer({ cacheDir: getCacheDir(), emit: (obj) => process.stdout.write(`@@JSON@@${JSON.stringify(obj)}\n`) });
+    let finish;
+    const finished = new Promise((r) => {
+      finish = r;
+    });
+    const handleLine = (line) => {
       if (!line) return;
+      let msg;
       try {
-        const msg = JSON.parse(line);
-        if (msg.cmd === 'play') controller?.play?.();
-        else if (msg.cmd === 'pause') controller?.pause?.();
-        else if (msg.cmd === 'step') controller?.step?.(msg.frames);
-        else if (msg.cmd === 'seek') {
-          if (msg.global || msg.round == null) controller?.seekGlobal?.(msg.timeSec);
-          else controller?.seek?.(msg.round, msg.timeSec);
-        }
-        else if (msg.cmd === 'round') controller?.seek?.(msg.round, 0);
-        else if (msg.cmd === 'updateOptions') controller?.updateOptions?.(msg.options);
-        else if (msg.cmd === 'stop') {
-          controller?.stop?.();
-          abortCtrl.abort();
-        }
-      } catch {}
+        msg = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (msg.cmd === 'render') server.render(msg);
+      else if (msg.cmd === 'stop') finish();
     };
-    const makeLineReader = () => {
+    const net = require('node:net');
+    const controlServer = net.createServer((sock) => {
+      sock.setEncoding('utf8');
       let buf = '';
-      return (chunk) => {
+      sock.on('data', (chunk) => {
         buf += chunk;
         let nl;
         while ((nl = buf.indexOf('\n')) !== -1) {
           const line = buf.slice(0, nl).trim();
           buf = buf.slice(nl + 1);
-          handleControlLine(line);
+          handleLine(line);
         }
-      };
-    };
-    // Windows can't read piped stdin, so commands also arrive on a local TCP port
-    let stdinWorks = false;
-    const onStdinChunk = makeLineReader();
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', (chunk) => {
-      stdinWorks = true;
-      onStdinChunk(chunk);
-    });
-    process.stdin.on('end', () => {
-      if (!stdinWorks) return;
-      controller?.stop?.();
-      abortCtrl.abort();
-    });
-    const net = require('node:net');
-    const controlServer = net.createServer((sock) => {
-      sock.setEncoding('utf8');
-      const onChunk = makeLineReader();
-      sock.on('data', onChunk);
+      });
+      sock.on('close', () => finish()); // UI went away
       sock.on('error', () => {});
     });
     controlServer.on('error', () => {});
     controlServer.listen(0, '127.0.0.1', () => {
-      emitJson({ type: 'control-port', port: controlServer.address().port });
+      process.stdout.write(`@@JSON@@${JSON.stringify({ type: 'control-port', port: controlServer.address().port })}\n`);
     });
-    await previewReplay({
-      replayPath: opts.input,
-      cacheDir,
-      width: opts.width,
-      height: opts.height,
-      roundsSpec: opts.rounds,
-      appearancePath: opts.appearance,
-      graphicsPreset: opts.graphics,
-      bgOpacity: opts.bgOpacity,
-      boardOpacity: opts.boardOpacity,
-      engineSettings: opts.engineSettings || undefined,
-      countdown: opts.countdown,
-      firstRoundCountdown: opts.firstRoundCountdown,
-      showProfile: opts.profile,
-      showHeader: opts.header,
-      showScoreboard: opts.scoreboard,
-      showWinnerScreen: opts.winnerScreen,
-      showResultScreen: opts.resultScreen,
-      signal: abortCtrl.signal,
-      registerController: (ctrl) => {
-        controller = ctrl;
-      },
-      onProgress: (p) => {
-        if (opts.json) {
-          emitJson({ ...p, type: p.type || 'preview-status' });
-        } else if (p.stage) {
-          console.log(p.stage);
-        }
-      },
-    });
+    await finished;
     controlServer.close();
+    await server.close();
     app.quit(0);
     return;
   }
@@ -268,7 +226,8 @@ Options:
     showScoreboard: opts.scoreboard,
     showWinnerScreen: opts.winnerScreen,
     showResultScreen: opts.resultScreen,
-    splitRounds: opts.splitRounds,
+    splitRounds: opts.clip ? false : opts.splitRounds,
+    clip: opts.clip,
     onProgress: (p) => {
       if (opts.json) {
         const now = Date.now();

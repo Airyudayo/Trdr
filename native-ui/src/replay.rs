@@ -15,6 +15,7 @@ pub struct ReplayInfo {
     pub round_count: usize,
     pub total_frames: u64,
     pub estimated_seconds: u64,
+    pub round_frames: Vec<u64>,
 }
 
 pub fn get_cache_dir() -> PathBuf {
@@ -80,6 +81,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplayInfo, String> {
     let mut round_count = 1usize;
     let mut total_frames = 0u64;
     let mut estimated_seconds = 0u64;
+    let mut round_frames: Vec<u64> = Vec::new();
 
     if singleplayer {
         let username = obj
@@ -128,6 +130,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplayInfo, String> {
             .unwrap_or(0);
         total_frames = replay_frames.max(ev_max);
         estimated_seconds = (total_frames + 59) / 60 + 6 + 5;
+        round_frames.push(total_frames);
     } else if let Some(rounds) = raw_rounds {
         if rounds.is_empty() {
             return Err("Multiplayer replay contains no rounds.".to_string());
@@ -187,6 +190,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplayInfo, String> {
                 }
             }
             total_frames += max_f;
+            round_frames.push(max_f);
             estimated_seconds += (max_f + 59) / 60 + 10;
         }
         estimated_seconds += 5;
@@ -207,6 +211,7 @@ pub fn inspect_replay(path: &Path) -> Result<ReplayInfo, String> {
         round_count,
         total_frames,
         estimated_seconds,
+        round_frames,
     })
 }
 

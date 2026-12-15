@@ -1,9 +1,9 @@
 use serde::Serialize;
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -40,6 +40,7 @@ pub struct RenderJob {
     pub show_result_screen: bool,
     pub show_header: bool,
     pub split_rounds: bool,
+    pub clip: String,
 }
 
 /// Locate how to invoke the Electron CLI renderer:
@@ -164,247 +165,130 @@ pub fn spawn_render<F>(
             }
         };
 
-        args.push(job.replay_path);
-        args.push(job.output_path);
-        args.push("--json".to_string());
-        args.push("--width".to_string());
-        args.push(job.width.to_string());
-        args.push("--height".to_string());
-        args.push(job.height.to_string());
-        args.push("--fps".to_string());
-        args.push(job.fps.to_string());
-        if !job.rounds_spec.is_empty() {
-            args.push("--rounds".to_string());
-            args.push(job.rounds_spec);
-        }
-        if !job.appearance_path.is_empty() {
-            args.push("--appearance".to_string());
-            args.push(job.appearance_path);
-        }
-        args.push("--graphics".to_string());
-        args.push(job.graphics_preset);
-        args.push("--encoder".to_string());
-        args.push(job.encoder);
-        args.push("--bg-opacity".to_string());
-        args.push(job.bg_opacity.to_string());
-        args.push("--board-opacity".to_string());
-        args.push(job.board_opacity.to_string());
-        args.push("--bgm-volume".to_string());
-        args.push(format!("{:.2}", job.bgm_volume));
-        args.push("--sfx-volume".to_string());
-        args.push(format!("{:.2}", job.sfx_volume));
-        args.push("--engine-settings".to_string());
-        args.push(job.engine_settings.to_string());
-        args.push(if job.countdown { "--countdown" } else { "--no-countdown" }.to_string());
-        args.push(if job.first_round_countdown { "--first-countdown" } else { "--no-first-countdown" }.to_string());
-        args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());
-        args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
-        args.push(if job.show_winner_screen { "--winner-screen" } else { "--no-winner-screen" }.to_string());
-        args.push(if job.show_result_screen { "--result-screen" } else { "--no-result-screen" }.to_string());
-        if job.show_header {
-            args.push("--header".to_string());
-        }
-        if job.split_rounds {
-            args.push("--split-rounds".to_string());
-        }
+        args.extend(render_args(job));
 
         run_cli_process(bin, args, cwd, active_child, cancel_flag, emit);
     });
 }
 
-// Windows: preview commands go over the engine's TCP control port
-static PREVIEW_CTRL: Mutex<Option<TcpStream>> = Mutex::new(None);
-
-fn send_preview_ctrl_line(line: &str) -> bool {
-    if let Ok(mut guard) = PREVIEW_CTRL.lock() {
-        if let Some(sock) = guard.as_mut() {
-            if writeln!(sock, "{line}").is_ok() && sock.flush().is_ok() {
-                return true;
-            }
-            *guard = None;
-        }
-    }
-    false
-}
-
-pub fn stop_preview(
-    preview_child: &Arc<Mutex<Option<Child>>>,
-    preview_stdin: &Arc<Mutex<Option<ChildStdin>>>,
-) {
-    let _ = send_preview_ctrl_line("{\"cmd\":\"stop\"}");
-    if let Ok(mut ctrl) = PREVIEW_CTRL.lock() {
-        *ctrl = None;
-    }
-    if let Ok(mut sin_guard) = preview_stdin.lock() {
-        if let Some(mut sin) = sin_guard.take() {
-            let _ = writeln!(sin, "{{\"cmd\":\"stop\"}}");
-            let _ = sin.flush();
-        }
-    }
-    if let Ok(mut guard) = preview_child.lock() {
-        if let Some(mut child) = guard.take() {
-            kill_child_tree(&mut child);
-            let _ = child.wait();
-        }
-    }
-}
-
-pub fn send_preview_command(preview_stdin: &Arc<Mutex<Option<ChildStdin>>>, cmd: &Value) -> bool {
-    if let Ok(line) = serde_json::to_string(cmd) {
-        if send_preview_ctrl_line(&line) {
-            return true;
-        }
-    }
-    if let Ok(mut guard) = preview_stdin.lock() {
-        if let Some(sin) = guard.as_mut() {
-            if let Ok(line) = serde_json::to_string(cmd) {
-                if writeln!(sin, "{line}").is_ok() && sin.flush().is_ok() {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-pub fn spawn_preview<F>(
-    job: RenderJob,
-    preview_child: Arc<Mutex<Option<Child>>>,
-    preview_stdin: Arc<Mutex<Option<ChildStdin>>>,
-    emit: F,
-) where
-    F: Fn(WorkerEvent) + Send + 'static,
+/// Engine-tab preview: long-running engine process that renders clips on request.
+/// Returns the child and a connected control socket; every JSON event it prints goes to `on_event`.
+pub fn spawn_clip_server<F>(on_event: F) -> Result<(Child, TcpStream), String>
+where
+    F: Fn(Value) + Send + 'static,
 {
-    std::thread::spawn(move || {
-        stop_preview(&preview_child, &preview_stdin);
-
-        let (bin, mut args, cwd) = match find_cli_command() {
-            Ok(v) => v,
-            Err(e) => {
-                emit(WorkerEvent::Error(e));
-                return;
-            }
-        };
-
-        args.push(job.replay_path);
-        args.push("--preview".to_string());
-        args.push("--json".to_string());
-        args.push("--width".to_string());
-        args.push(job.width.to_string());
-        args.push("--height".to_string());
-        args.push(job.height.to_string());
-        if !job.rounds_spec.is_empty() {
-            args.push("--rounds".to_string());
-            args.push(job.rounds_spec);
-        }
-        if !job.appearance_path.is_empty() {
-            args.push("--appearance".to_string());
-            args.push(job.appearance_path);
-        }
-        args.push("--graphics".to_string());
-        args.push(job.graphics_preset);
-        args.push("--bg-opacity".to_string());
-        args.push(job.bg_opacity.to_string());
-        args.push("--board-opacity".to_string());
-        args.push(job.board_opacity.to_string());
-        args.push("--engine-settings".to_string());
-        args.push(job.engine_settings.to_string());
-        args.push(if job.countdown { "--countdown" } else { "--no-countdown" }.to_string());
-        args.push(if job.first_round_countdown { "--first-countdown" } else { "--no-first-countdown" }.to_string());
-        args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());
-        args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
-        args.push(if job.show_winner_screen { "--winner-screen" } else { "--no-winner-screen" }.to_string());
-        args.push(if job.show_result_screen { "--result-screen" } else { "--no-result-screen" }.to_string());
-        if job.show_header {
-            args.push("--header".to_string());
-        }
-
-        let mut cmd = Command::new(&bin);
-        cmd.args(&args)
-            .env_remove("ELECTRON_RUN_AS_NODE")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(dir) = cwd {
-            cmd.current_dir(dir);
-        }
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                emit(WorkerEvent::Error(format!("Failed to launch preview engine: {e}")));
-                return;
-            }
-        };
-
-        let stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        if let Ok(mut sin_guard) = preview_stdin.lock() {
-            *sin_guard = stdin;
-        }
-        if let Ok(mut guard) = preview_child.lock() {
-            *guard = Some(child);
-        }
-
-        let stderr_buf = Arc::new(Mutex::new(String::new()));
-        let stderr_buf_clone = stderr_buf.clone();
-        if let Some(err_stream) = stderr {
-            std::thread::spawn(move || {
-                let reader = BufReader::new(err_stream);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Ok(mut b) = stderr_buf_clone.lock() {
-                        if b.len() < 4096 {
-                            b.push_str(&line);
-                            b.push('\n');
-                        }
-                    }
-                }
-            });
-        }
-
-        if let Some(out_stream) = stdout {
+    let (bin, mut args, cwd) = find_cli_command()?;
+    args.push("--clip-server".to_string());
+    let mut cmd = Command::new(&bin);
+    cmd.args(&args)
+        .env_remove("ELECTRON_RUN_AS_NODE")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to launch preview engine: {e}"))?;
+    let stdout = child.stdout.take();
+    if let Some(err_stream) = child.stderr.take() {
+        // keep stderr drained so the engine never blocks on it
+        std::thread::spawn(move || {
+            let reader = BufReader::new(err_stream);
+            for _ in reader.lines().map_while(Result::ok) {}
+        });
+    }
+    let (port_tx, port_rx) = std::sync::mpsc::channel::<u16>();
+    if let Some(out_stream) = stdout {
+        std::thread::spawn(move || {
             let reader = BufReader::new(out_stream);
             for line in reader.lines().map_while(Result::ok) {
-                if let Some(json_str) = line.strip_prefix("@@JSON@@") {
-                    if let Ok(v) = serde_json::from_str::<Value>(json_str) {
-                        let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                        if kind == "control-port" {
-                            if let Some(port) = v.get("port").and_then(|p| p.as_u64()) {
-                                if let Ok(sock) = TcpStream::connect(("127.0.0.1", port as u16)) {
-                                    let _ = sock.set_nodelay(true);
-                                    if let Ok(mut ctrl) = PREVIEW_CTRL.lock() {
-                                        *ctrl = Some(sock);
-                                    }
-                                }
-                            }
-                            continue;
-                        }
-                        if kind == "error" {
-                            let msg = v
-                                .get("message")
-                                .and_then(|s| s.as_str())
-                                .unwrap_or("Preview error")
-                                .to_string();
-                            emit(WorkerEvent::Error(msg));
-                        } else {
-                            emit(WorkerEvent::Progress(v));
-                        }
+                let Some(json_str) = line.strip_prefix("@@JSON@@") else {
+                    continue;
+                };
+                let Ok(v) = serde_json::from_str::<Value>(json_str) else {
+                    continue;
+                };
+                if v.get("type").and_then(|t| t.as_str()) == Some("control-port") {
+                    if let Some(port) = v.get("port").and_then(|p| p.as_u64()) {
+                        let _ = port_tx.send(port as u16);
                     }
+                    continue;
                 }
+                on_event(v);
             }
+            on_event(serde_json::json!({ "type": "server-exit" }));
+        });
+    }
+    let port = match port_rx.recv_timeout(std::time::Duration::from_secs(60)) {
+        Ok(p) => p,
+        Err(_) => {
+            kill_child_tree(&mut child);
+            return Err("Preview engine did not start.".to_string());
         }
+    };
+    let sock = match TcpStream::connect(("127.0.0.1", port)) {
+        Ok(s) => s,
+        Err(e) => {
+            kill_child_tree(&mut child);
+            return Err(format!("Could not connect to preview engine: {e}"));
+        }
+    };
+    let _ = sock.set_nodelay(true);
+    Ok((child, sock))
+}
 
-        if let Ok(mut sin_guard) = preview_stdin.lock() {
-            *sin_guard = None;
-        }
-        if let Ok(mut guard) = preview_child.lock() {
-            if let Some(mut c) = guard.take() {
-                let _ = c.wait();
-            }
-        }
-        emit(WorkerEvent::Stopped);
-    });
+fn render_args(job: RenderJob) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    args.push(job.replay_path);
+    args.push(job.output_path);
+    args.push("--json".to_string());
+    args.push("--width".to_string());
+    args.push(job.width.to_string());
+    args.push("--height".to_string());
+    args.push(job.height.to_string());
+    args.push("--fps".to_string());
+    args.push(job.fps.to_string());
+    if !job.clip.is_empty() {
+        args.push("--clip".to_string());
+        args.push(job.clip);
+    }
+    if !job.rounds_spec.is_empty() {
+        args.push("--rounds".to_string());
+        args.push(job.rounds_spec);
+    }
+    if !job.appearance_path.is_empty() {
+        args.push("--appearance".to_string());
+        args.push(job.appearance_path);
+    }
+    args.push("--graphics".to_string());
+    args.push(job.graphics_preset);
+    args.push("--encoder".to_string());
+    args.push(job.encoder);
+    args.push("--bg-opacity".to_string());
+    args.push(job.bg_opacity.to_string());
+    args.push("--board-opacity".to_string());
+    args.push(job.board_opacity.to_string());
+    args.push("--bgm-volume".to_string());
+    args.push(format!("{:.2}", job.bgm_volume));
+    args.push("--sfx-volume".to_string());
+    args.push(format!("{:.2}", job.sfx_volume));
+    args.push("--engine-settings".to_string());
+    args.push(job.engine_settings.to_string());
+    args.push(if job.countdown { "--countdown" } else { "--no-countdown" }.to_string());
+    args.push(if job.first_round_countdown { "--first-countdown" } else { "--no-first-countdown" }.to_string());
+    args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());
+    args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
+    args.push(if job.show_winner_screen { "--winner-screen" } else { "--no-winner-screen" }.to_string());
+    args.push(if job.show_result_screen { "--result-screen" } else { "--no-result-screen" }.to_string());
+    if job.show_header {
+        args.push("--header".to_string());
+    }
+    if job.split_rounds {
+        args.push("--split-rounds".to_string());
+    }
+    args
 }
 
 fn run_cli_process<F>(
@@ -438,6 +322,12 @@ fn run_cli_process<F>(
     let stderr = child.stderr.take();
     if let Ok(mut guard) = active_child.lock() {
         *guard = Some(child);
+        // stopped while launching
+        if cancel_flag.load(Ordering::SeqCst) {
+            if let Some(c) = guard.as_mut() {
+                kill_child_tree(c);
+            }
+        }
     }
 
     let stderr_buf = Arc::new(Mutex::new(String::new()));
