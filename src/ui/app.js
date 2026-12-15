@@ -641,6 +641,8 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     populateRoundsChecklist(info.roundCount || 1, Boolean(info.singleplayer));
     const modeLower = String(info.mode || '').toLowerCase();
     const isQp2 = modeLower === 'zenith' || modeLower === 'zenithex';
+    // Quick Play's tower ignores TETR.IO's Background setting
+    document.getElementById('bgOpacityNote')?.classList.toggle('hidden', !isQp2);
     if (isQp2) {
       countdownCheck.checked = false;
       countdownCheck.disabled = true;

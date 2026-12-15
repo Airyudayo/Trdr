@@ -1125,15 +1125,24 @@ function createClipServer({ cacheDir, emit }) {
       while (queued) {
         const msg = queued;
         queued = null;
-        try {
-          const outputPath = await renderOne(msg);
+        let outputPath = null;
+        let failure = null;
+        for (let attempt = 0; attempt < 2 && !outputPath; attempt++) {
+          const reused = Boolean(session);
+          try {
+            outputPath = await renderOne(msg);
+          } catch (err) {
+            failure = err;
+            await closeSession(); // start clean
+            // a reused page can be left in a bad state: retry once in a fresh engine
+            if (!reused || queued) break;
+          }
+        }
+        if (outputPath) {
           if (queued) emit({ type: 'clip-error', id: msg.id, message: 'superseded' });
           else emit({ type: 'clip-done', id: msg.id, outputPath });
-        } catch (err) {
-          const message = String(err?.message || err);
-          const aborted = message.includes('clip aborted');
-          emit({ type: 'clip-error', id: msg.id, message: aborted || queued ? 'superseded' : message });
-          if (!aborted) await closeSession(); // start clean next time
+        } else {
+          emit({ type: 'clip-error', id: msg.id, message: queued ? 'superseded' : String(failure?.message || failure) });
         }
       }
     } finally {
@@ -1144,11 +1153,8 @@ function createClipServer({ cacheDir, emit }) {
   return {
     render(msg) {
       if (queued) emit({ type: 'clip-error', id: queued.id, message: 'superseded' });
+      // the clip being rendered finishes first (stopping it halfway breaks TETR.IO's state); the newest one follows
       queued = msg;
-      if (running && session?.win && !session.win.isDestroyed()) {
-        // stop the clip being rendered now; the new one starts right after
-        session.win.webContents.executeJavaScript('window.__clipAbort = true; true;').catch(() => { });
-      }
       drain();
     },
     async close() {
