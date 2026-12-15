@@ -258,6 +258,13 @@ window.__runReplayExport = async function ({
     try {
       Object.assign(native.settings.video, clip.video);
     } catch {}
+    // some settings (background, bloom, chromatic aberration) only take effect when TETR.IO re-applies them
+    try {
+      window.__trdrApplySettings?.();
+    } catch {}
+    try {
+      window.__trdrRebuildFilters?.();
+    } catch {}
   }
 
   // Determine target rounds to render

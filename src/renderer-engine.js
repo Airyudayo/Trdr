@@ -631,6 +631,8 @@ async function renderReplay({
   }
 
   const videoOverrides = { ...(engineSettings || {}) };
+  if (videoOverrides.actiontext === 'onlyimportant') videoOverrides.actiontext = 'some';
+  else if (videoOverrides.actiontext === 'none') videoOverrides.actiontext = 'off';
   if (typeof videoOverrides.bounciness === 'number' && Number.isFinite(videoOverrides.bounciness)) {
     videoOverrides.bounciness = Math.max(0, Math.min(2, videoOverrides.bounciness));
   }
@@ -893,6 +895,8 @@ async function renderReplay({
 // --- Engine preview clip server: one TETR.IO page stays loaded, each clip restarts the round in it ---
 function buildVideoOverrides({ engineSettings = null, bgOpacity = 100, boardOpacity = 85 }) {
   const videoOverrides = { ...(engineSettings || {}) };
+  if (videoOverrides.actiontext === 'onlyimportant') videoOverrides.actiontext = 'some';
+  else if (videoOverrides.actiontext === 'none') videoOverrides.actiontext = 'off';
   if (typeof videoOverrides.bounciness === 'number' && Number.isFinite(videoOverrides.bounciness)) {
     videoOverrides.bounciness = Math.max(0, Math.min(2, videoOverrides.bounciness));
   }

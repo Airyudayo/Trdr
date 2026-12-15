@@ -266,6 +266,19 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'b2b_season1_size'
   );
 
+  // 16. Expose TETR.IO's "apply settings" & "rebuild filters" so the Engine preview can change settings live
+  //     (background, invert, bloom, chromatic aberration are only applied by these). Optional: skipped if not found.
+  for (const [pattern, hook] of [
+    [/function (\w+)\(\)\{if\(\w+\(\),\w+\.handling\.arr=parseFloat\(/g, '__trdrApplySettings'],
+    [/function (\w+)\(\)\{if\((\w+)\)\{if\("ultra"!==\w+\.video\.graphics\)return \2\.filters=null/g, '__trdrRebuildFilters'],
+  ]) {
+    const found = [...source.matchAll(pattern)];
+    if (found.length !== 1) continue;
+    const m = found[0];
+    const inject = `window.${hook}=()=>${m[1]}();`;
+    source = source.slice(0, m.index) + inject + source.slice(m.index);
+  }
+
   return source;
 }
 

@@ -348,7 +348,6 @@ const colorShadowCheck = document.getElementById('colorShadowCheck');
 const kosCheck = document.getElementById('kosCheck');
 const fireCheck = document.getElementById('fireCheck');
 const spinCheck = document.getElementById('spinCheck');
-const invertCheck = document.getElementById('invertCheck');
 const resetEngineBtn = document.getElementById('resetEngineBtn');
 
 const rangeBindings = [
@@ -388,7 +387,6 @@ const engineCheckControls = [
   ['kos', kosCheck],
   ['fire', fireCheck],
   ['spin', spinCheck],
-  ['invert', invertCheck],
 ];
 
 function saveEngineConfig() {
@@ -408,7 +406,11 @@ function loadEngineConfig() {
     if (!data || typeof data !== 'object') return;
     for (const [key, el] of engineValueControls) {
       if (data[key] !== undefined) {
-        if (key === 'shakiness') {
+        if (key === 'actionText') {
+          // TETR.IO's own values are all / some / off
+          const legacy = { onlyimportant: 'some', none: 'off' };
+          el.value = legacy[data[key]] || String(data[key]);
+        } else if (key === 'shakiness') {
           el.value = String(Math.max(0, Math.min(110, Number(data[key]) || 0)));
         } else {
           el.value = String(data[key]);
@@ -460,7 +462,6 @@ resetEngineBtn.addEventListener('click', () => {
   kosCheck.checked = true;
   fireCheck.checked = true;
   spinCheck.checked = true;
-  invertCheck.checked = false;
   for (const [input, label] of rangeBindings) {
     label.textContent = `${input.value}%`;
   }
@@ -1313,7 +1314,6 @@ function buildJobOptions() {
     kos: kosCheck.checked,
     fire: fireCheck.checked,
     spin: spinCheck.checked,
-    invert: invertCheck.checked,
   };
   return {
     replayPath: selectedReplayPath,
@@ -1620,7 +1620,6 @@ for (const el of [
   kosCheck,
   fireCheck,
   spinCheck,
-  invertCheck,
   scoreboardCheck,
   headerCheck,
 ]) {
