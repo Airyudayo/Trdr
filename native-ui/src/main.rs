@@ -6,8 +6,10 @@ mod worker;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
+use std::io::Write;
+use std::net::TcpStream;
 use std::process::{Child, ChildStdin};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -70,6 +72,8 @@ const INIT_SCRIPT: &str = r#"
     startPreview: (options) => invoke('startPreview', { options }),
     previewCommand: (cmd) => invoke('previewCommand', { cmd }),
     stopPreview: () => invoke('stopPreview'),
+    renderClip: (options) => invoke('renderClip', { options }),
+    stopClip: () => invoke('stopClip'),
     openFolder: (filePath) => invoke('openFolder', { filePath }),
     openExternal: (url) => invoke('openExternal', { url }),
     checkUpdate: () => invoke('checkUpdate'),
@@ -123,7 +127,219 @@ fn parse_render_job(opts: &Value) -> RenderJob {
         show_result_screen: opts.get("showResultScreen").and_then(|b| b.as_bool()).unwrap_or(true),
         show_header: opts.get("showHeader").and_then(|b| b.as_bool()).unwrap_or(false),
         split_rounds: opts.get("splitRounds").and_then(|b| b.as_bool()).unwrap_or(false),
+        clip: opts.get("clip").and_then(|s| s.as_str()).unwrap_or("").to_string(),
     }
+}
+
+// Engine-tab preview clip state
+static CLIP_GEN: AtomicU64 = AtomicU64::new(0);
+static CLIP_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+static CLIP_SERVER: Mutex<Option<(Child, TcpStream)>> = Mutex::new(None);
+static CLIP_PENDING: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new()); // (gen, ipc id)
+static CLIP_SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+fn take_pending(gen: u64) -> Option<u64> {
+    let mut list = CLIP_PENDING.lock().ok()?;
+    let idx = list.iter().position(|(g, _)| *g == gen)?;
+    Some(list.remove(idx).1)
+}
+
+fn resolve_all_pending(proxy: &EventLoopProxy<UserEvent>, msg: &str) {
+    let ids: Vec<(u64, u64)> = CLIP_PENDING.lock().map(|mut l| l.drain(..).collect()).unwrap_or_default();
+    for (_, id) in ids {
+        send_resolve(proxy, id, false, Value::String(msg.to_string()));
+    }
+}
+
+fn stop_clip_server() {
+    let server = CLIP_SERVER.lock().ok().and_then(|mut g| g.take());
+    if let Some((mut child, mut sock)) = server {
+        let _ = writeln!(sock, "{{\"cmd\":\"stop\"}}");
+        let _ = sock.flush();
+        drop(sock);
+        for _ in 0..30 {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        worker::kill_child_tree(&mut child);
+        let _ = child.wait();
+    }
+}
+
+fn on_clip_event(v: Value, proxy: &EventLoopProxy<UserEvent>, dir: &Path) {
+    let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
+    let gen = v.get("id").and_then(|n| n.as_u64()).unwrap_or(0);
+    match kind {
+        "clip-progress" => {
+            if gen == CLIP_GEN.load(Ordering::SeqCst) {
+                let _ = proxy.send_event(UserEvent::Progress(json!({
+                    "type": "clip-progress",
+                    "gen": gen,
+                    "stage": v.get("stage").cloned().unwrap_or(Value::Null),
+                    "progress": v.get("progress").cloned().unwrap_or(Value::Null),
+                })));
+            }
+        }
+        "clip-done" => {
+            let out = PathBuf::from(v.get("outputPath").and_then(|s| s.as_str()).unwrap_or(""));
+            match take_pending(gen) {
+                Some(id) if gen == CLIP_GEN.load(Ordering::SeqCst) => {
+                    if let Ok(mut g) = CLIP_PATH.lock() {
+                        *g = Some(out.clone());
+                    }
+                    if let Ok(entries) = std::fs::read_dir(dir) {
+                        for ent in entries.flatten() {
+                            let p = ent.path();
+                            let name = ent.file_name().to_string_lossy().to_string();
+                            if p != out && name.starts_with("clip-") && name.ends_with(".mp4") {
+                                let _ = std::fs::remove_file(p);
+                            }
+                        }
+                    }
+                    send_resolve(proxy, id, true, json!({ "gen": gen, "url": format!("clip.mp4?g={gen}") }));
+                }
+                other => {
+                    let _ = std::fs::remove_file(&out);
+                    if let Some(id) = other {
+                        send_resolve(proxy, id, false, Value::String("superseded".to_string()));
+                    }
+                }
+            }
+        }
+        "clip-error" => {
+            if let Some(id) = take_pending(gen) {
+                let msg = v.get("message").and_then(|s| s.as_str()).unwrap_or("Preview failed").to_string();
+                send_resolve(proxy, id, false, Value::String(msg));
+            }
+        }
+        "server-exit" => {
+            if let Ok(mut g) = CLIP_SERVER.lock() {
+                if let Some((mut child, _)) = g.take() {
+                    let _ = child.wait();
+                }
+            }
+            resolve_all_pending(proxy, "Preview engine stopped unexpectedly.");
+        }
+        _ => {}
+    }
+}
+
+fn parse_clip_spec(spec: &str) -> Value {
+    let parts: Vec<f64> = spec.split(':').map(|p| p.trim().parse::<f64>().unwrap_or(0.0)).collect();
+    json!({
+        "round": parts.first().copied().unwrap_or(1.0),
+        "startSec": parts.get(1).copied().unwrap_or(0.0),
+        "durSec": parts.get(2).copied().unwrap_or(3.0),
+    })
+}
+
+fn start_clip(opts: &Value, id: u64, proxy: EventLoopProxy<UserEvent>, cache_dir: &Path) {
+    let gen = CLIP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    // older requests are superseded
+    resolve_all_pending(&proxy, "superseded");
+    if let Ok(mut l) = CLIP_PENDING.lock() {
+        l.push((gen, id));
+    }
+    let opts = opts.clone();
+    let dir = cache_dir.join("preview-clips");
+    std::thread::spawn(move || {
+        let _serial = CLIP_SPAWN_LOCK.lock();
+        if CLIP_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let running = CLIP_SERVER
+            .lock()
+            .map(|mut g| matches!(g.as_mut().map(|(c, _)| c.try_wait()), Some(Ok(None))))
+            .unwrap_or(false);
+        if !running {
+            let ev_proxy = proxy.clone();
+            let ev_dir = dir.clone();
+            match worker::spawn_clip_server(move |v| on_clip_event(v, &ev_proxy, &ev_dir)) {
+                Ok(server) => {
+                    if let Ok(mut g) = CLIP_SERVER.lock() {
+                        *g = Some(server);
+                    }
+                }
+                Err(e) => {
+                    if let Some(id) = take_pending(gen) {
+                        send_resolve(&proxy, id, false, Value::String(e));
+                    }
+                    return;
+                }
+            }
+        }
+        let out = dir.join(format!("clip-{gen}.mp4"));
+        let clip = parse_clip_spec(opts.get("clip").and_then(|s| s.as_str()).unwrap_or(""));
+        let line = json!({
+            "cmd": "render",
+            "id": gen,
+            "options": opts,
+            "clip": clip,
+            "output": out.to_string_lossy(),
+        })
+        .to_string();
+        let sent = CLIP_SERVER
+            .lock()
+            .ok()
+            .and_then(|mut g| {
+                g.as_mut()
+                    .map(|(_, sock)| writeln!(sock, "{line}").is_ok() && sock.flush().is_ok())
+            })
+            .unwrap_or(false);
+        if !sent {
+            if let Some(id) = take_pending(gen) {
+                send_resolve(&proxy, id, false, Value::String("Could not reach the preview engine.".to_string()));
+            }
+        }
+    });
+}
+
+fn serve_clip(req: &wry::http::Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
+    let path = CLIP_PATH.lock().ok().and_then(|g| g.clone());
+    let Some(data) = path.and_then(|p| std::fs::read(p).ok()) else {
+        return Response::builder()
+            .status(404)
+            .header("Content-Type", "text/plain")
+            .body(Cow::Borrowed(&b"Not Found"[..]))
+            .unwrap();
+    };
+    let total = data.len();
+    let range = req
+        .headers()
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().strip_prefix("bytes="))
+        .map(|s| s.to_string());
+    if let Some(range) = range {
+        let mut it = range.splitn(2, '-');
+        let start: usize = it.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+        let end: usize = it
+            .next()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or(total.saturating_sub(1))
+            .min(total.saturating_sub(1));
+        if start < total && start <= end {
+            let body = data[start..=end].to_vec();
+            return Response::builder()
+                .status(206)
+                .header("Content-Type", "video/mp4")
+                .header("Accept-Ranges", "bytes")
+                .header("Content-Range", format!("bytes {start}-{end}/{total}"))
+                .header("Content-Length", body.len().to_string())
+                .body(Cow::Owned(body))
+                .unwrap();
+        }
+    }
+    Response::builder()
+        .status(200)
+        .header("Content-Type", "video/mp4")
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", total.to_string())
+        .body(Cow::Owned(data))
+        .unwrap()
 }
 
 fn handle_ipc_request(
@@ -322,6 +538,19 @@ fn handle_ipc_request(
             });
             send_resolve(&proxy, id, true, Value::Bool(true));
         }
+        "renderClip" => {
+            let opts = args.get("options").cloned().unwrap_or(Value::Null);
+            start_clip(&opts, id, proxy, &cache_dir);
+        }
+        "stopClip" => {
+            CLIP_GEN.fetch_add(1, Ordering::SeqCst);
+            resolve_all_pending(&proxy, "superseded");
+            std::thread::spawn(move || {
+                let _serial = CLIP_SPAWN_LOCK.lock();
+                stop_clip_server();
+                send_resolve(&proxy, id, true, Value::Bool(true));
+            });
+        }
         "previewCommand" => {
             let cmd = args.get("cmd").cloned().unwrap_or(Value::Null);
             let ok = worker::send_preview_command(&preview_stdin, &cmd);
@@ -476,7 +705,11 @@ fn main() -> wry::Result<()> {
 
     let builder = WebViewBuilder::new()
         .with_custom_protocol("app".into(), |_webview_id, req| {
-            serve_asset(req.uri().path())
+            if req.uri().path() == "/clip.mp4" {
+                serve_clip(&req)
+            } else {
+                serve_asset(req.uri().path())
+            }
         })
         .with_url("app://localhost/index.html")
         .with_initialization_script(INIT_SCRIPT)
@@ -520,6 +753,7 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 worker::stop_preview(&preview_on_exit, &preview_stdin_on_exit);
+                stop_clip_server();
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(ue) => match ue {
@@ -573,6 +807,7 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         worker::stop_preview(&preview_on_exit, &preview_stdin_on_exit);
+                        stop_clip_server();
                         *control_flow = ControlFlow::Exit;
                     }
                     _ => {}

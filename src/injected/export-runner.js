@@ -24,14 +24,18 @@ window.__runReplayExport = async function ({
   showProfile = true,
   encoder = 'auto',
   crf = 18,
+  clip = null, // { startSec, durSec }: only encode this part of the round (Engine preview)
 }) {
   window.__disableReplayCountdown = Boolean(isZenith);
   window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
   const bridge = window.__rendererBridge;
+  // Engine preview: the page stays loaded between clips, so later clips skip the setup
+  const reuse = Boolean(clip?.persistent && window.__clipCtx);
+  window.__trdrAutoNextInto = null;
 
   // 1. Wait for TETR.IO engine (__native), preload, & entry screen
   let offlineEntered = false;
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < (reuse ? 0 : 120); i++) {
     const preload = document.getElementById('preload');
     const btn = document.getElementById('entry_button');
     if (btn && !offlineEntered && (btn.offsetParent !== null || preload?.classList.contains('ready'))) {
@@ -55,23 +59,28 @@ window.__runReplayExport = async function ({
   if (!native) throw new Error('TETR.IO engine (__native) did not initialize.');
 
   // 2. Import replay via drag-and-drop onto #menus
-  bridge.sendProgress({ stage: 'Loading replay into TETR.IO engine...', progress: 0.05 });
-  const data = new DataTransfer();
-  data.items.add(
-    new File([replayJson], singleplayer ? 'input.ttr' : 'input.ttrm', { type: 'application/json' })
-  );
-  document.getElementById('menus').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: data }));
-
   const startSelector = singleplayer ? '#watchreplay_results' : '#multilog .multilog_result';
   let startEl = null;
-  for (let i = 0; i < 60; i++) {
-    startEl = document.querySelector(startSelector);
-    if (startEl && startEl.offsetParent !== null) break;
-    await new Promise((r) => setTimeout(r, 200));
+  if (reuse) {
+    startEl = await window.__clipCtx.backToStart();
+  } else {
+    bridge.sendProgress({ stage: 'Loading replay into TETR.IO engine...', progress: 0.05 });
+    const data = new DataTransfer();
+    data.items.add(
+      new File([replayJson], singleplayer ? 'input.ttr' : 'input.ttrm', { type: 'application/json' })
+    );
+    document.getElementById('menus').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: data }));
+
+    for (let i = 0; i < 60; i++) {
+      startEl = document.querySelector(startSelector);
+      if (startEl && startEl.offsetParent !== null) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
   }
   if (!startEl || startEl.offsetParent === null) throw new Error('TETR.IO did not open replay import dialog.');
 
   // Ensure TETR.IO's stage layout & PixiJS WebGL buffer match the exact requested resolution
+  if (!reuse) {
   // Lock viewport dimensions & DPR to requested render resolution so OS screen size / DPI never clamps PixiJS quality
   try {
     Object.defineProperty(window, 'innerWidth', { get: () => width, configurable: true });
@@ -98,6 +107,7 @@ window.__runReplayExport = async function ({
       native.foreground.renderer.resize(width, height);
     }
   } catch { }
+  }
 
   // Capture TETR.IO's native .tetra_modal profile cards BEFORE freezing timers
   const loadedProfiles = [];
@@ -184,8 +194,71 @@ window.__runReplayExport = async function ({
     native.audio?.BgmKill?.();
   } catch { }
   window.__timeline.freeze();
-  window.__timeline.restartOrigin();
+  if (!reuse) window.__timeline.restartOrigin();
   window.__offlineSfx.length = 0;
+
+  if (clip?.persistent && !window.__clipCtx) {
+    // Remember the start screen so later clips can go back to it and restart a round
+    const initialStageChildren = (native.app?.stage?.children || []).map((c) => new Set(c?.children || []));
+    const cleanupLeakedStageChildren = () => {
+      const stageChildren = native.app?.stage?.children || [];
+      for (let k = 0; k < stageChildren.length; k++) {
+        const container = stageChildren[k];
+        const keep = initialStageChildren[k];
+        if (!container?.children || !keep) continue;
+        for (let j = container.children.length - 1; j >= 0; j--) {
+          if (!keep.has(container.children[j])) container.removeChild(container.children[j]);
+        }
+      }
+    };
+    const findStart = () => {
+      const cand = document.querySelector(startSelector);
+      return cand && cand.offsetParent !== null ? cand : null;
+    };
+    window.__clipCtx = {
+      async backToStart() {
+        const replayEl = document.getElementById('replay');
+        if (replayEl && !replayEl.classList.contains('hidden')) {
+          const backBtn = document.querySelector('#exit_replay, #replaytools_exit, #replay_exit, #replay_back, #replay .back, #replaytools .back, [data-action="exit"]');
+          if (backBtn) backBtn.click();
+          for (const target of [document, document.body, window]) {
+            try {
+              target?.dispatchEvent?.(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
+            } catch {}
+          }
+          for (let k = 0; k < 180; k++) {
+            window.__timeline.step(1000 / 60);
+            await Promise.resolve();
+            if (replayEl.classList.contains('hidden')) break;
+          }
+        }
+        if (replayEl && !replayEl.classList.contains('hidden')) return null;
+        document.getElementById('results')?.classList.add('hidden');
+        let found = findStart();
+        if (!found) {
+          // re-import the replay to get its start screen back
+          document.getElementById('multilogview')?.classList.add('hidden');
+          const reData = new DataTransfer();
+          reData.items.add(new File([replayJson], singleplayer ? 'input.ttr' : 'input.ttrm', { type: 'application/json' }));
+          document.getElementById('menus')?.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer: reData }));
+          for (let k = 0; k < 120 && !found; k++) {
+            window.__timeline.step(1000 / 60);
+            await Promise.resolve();
+            found = findStart();
+          }
+        }
+        if (found) cleanupLeakedStageChildren();
+        return found;
+      },
+    };
+  }
+
+  // Engine preview: apply the current settings to the running game
+  if (clip?.video && native.settings?.video) {
+    try {
+      Object.assign(native.settings.video, clip.video);
+    } catch {}
+  }
 
   // Determine target rounds to render
   const targetRounds =
@@ -659,8 +732,14 @@ window.__runReplayExport = async function ({
     let started = false;
     let roundFinished = false;
     let simulationSteps = 0;
+    let clipAudioStart = null;
 
     for (let i = 0; i < maxFramesPerRound; i++) {
+      if (clip && window.__clipAbort) throw new Error('clip aborted');
+      if (clip && i / fps >= clip.startSec + clip.durSec) {
+        roundFinished = true;
+        break;
+      }
       // Simulate game at fixed 60 Hz
       const targetStep = Math.round(((i + 1) * 60) / fps);
       while (simulationSteps < targetStep) {
@@ -733,6 +812,24 @@ window.__runReplayExport = async function ({
 
       if (i < 60) {
         await waitForTextures(8000);
+      }
+
+      if (clip) {
+        // Fast-forward (simulate only) until the clip starts
+        if (i / fps < clip.startSec) {
+          if (i % 60 === 0) {
+            bridge.sendProgress({
+              stage: `Seeking to preview clip (${(i / fps).toFixed(0)}s / ${clip.startSec.toFixed(0)}s)`,
+              progress: 0.1 + 0.4 * Math.min(1, i / fps / Math.max(1, clip.startSec)),
+            });
+            await window.__timeline.yield();
+          }
+          continue;
+        }
+        if (clipAudioStart === null) {
+          clipAudioStart = audioStartSec + i / fps;
+          await waitForTextures(4000);
+        }
       }
 
       // Render Pixi stage to WebGL canvas synchronously (with clearBeforeRender = true)
@@ -905,12 +1002,16 @@ window.__runReplayExport = async function ({
       }
     }
 
-    const audioEndSec = audioStartSec + (encodedCount - roundStartFrame) / fps;
+    const rangeAudioStart = clipAudioStart !== null ? clipAudioStart : audioStartSec;
+    const audioEndSec = rangeAudioStart + (encodedCount - roundStartFrame) / fps;
+    if (clip && encodedCount === roundStartFrame) {
+      throw new Error('Preview clip starts after the round ends.');
+    }
     roundRanges.push({
       round: roundNum,
       startFrame: roundStartFrame,
       endFrame: encodedCount,
-      audioStartSec,
+      audioStartSec: rangeAudioStart,
       audioEndSec,
     });
     if (!roundFinished) finishedAll = false;
@@ -1759,7 +1860,23 @@ window.__runReplayExport = async function ({
   const audioCtx = window.__offlinePrimaryAudioCtx || native.audio?._context;
   let sampleRate = 48000;
 
-  if (audioCtx && typeof audioCtx.__renderOfflineMix === 'function') {
+  if (clip && audioCtx && typeof audioCtx.__renderOfflineMixWindow === 'function') {
+    // Clip: only mix the clip's own few seconds
+    const rr = roundRanges[0];
+    const durSec = (rr.endFrame - rr.startFrame) / fps;
+    const mix = await audioCtx.__renderOfflineMixWindow(rr.audioStartSec, durSec, { bgmVolume, sfxVolume });
+    sampleRate = mix.sampleRate;
+    const chunkSize = 262144;
+    for (let offset = 0; offset < mix.totalSamples; offset += chunkSize) {
+      const len = Math.min(chunkSize, mix.totalSamples - offset);
+      const interleaved = new Float32Array(len * 2);
+      for (let k = 0; k < len; k++) {
+        interleaved[k * 2] = mix.left[offset + k];
+        interleaved[k * 2 + 1] = mix.right[offset + k];
+      }
+      await bridge.sendAudioChunk(interleaved);
+    }
+  } else if (audioCtx && typeof audioCtx.__renderOfflineMix === 'function') {
     // Mix the music on the video clock so it doesn't jump between rounds
     const splitBgm = roundRanges.length > 1;
     const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume: splitBgm ? 0 : bgmVolume, sfxVolume });

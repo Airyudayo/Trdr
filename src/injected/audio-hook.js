@@ -200,7 +200,7 @@
 
       const origStart = node.start.bind(node);
       node.start = (when = 0, offset = 0, duration) => {
-        recordOp({ type: 'start', id, when, offset, duration, preFreeze: !window.__timeline?.active });
+        recordOp({ type: 'start', id, when, offset, duration, preFreeze: !window.__timeline?.active, at: window.__timeline?.active ? window.__timeline.seconds : 0 });
         if (window.__timeline?.active) return;
         return duration !== undefined ? origStart(when, offset, duration) : origStart(when, offset);
       };
@@ -215,6 +215,194 @@
       };
 
       return node;
+    }
+
+    // Mix only [startSec, startSec + durSec] of the timeline (Engine preview clips)
+    async __renderOfflineMixWindow(startSec, durSec, { bgmVolume = 1, sfxVolume = 1 } = {}) {
+      const sampleRate = this.sampleRate || 48000;
+      const totalSamples = Math.max(1, Math.ceil(durSec * sampleRate));
+      const endSec = startSec + durSec;
+      const mt = (t) => (Number.isFinite(t) ? Math.max(0, t - startSec) : t);
+      const mapArgs = (method, args) => {
+        const a = [...args];
+        if (method === 'cancelScheduledValues' || method === 'cancelAndHoldAtTime') a[0] = mt(a[0]);
+        else if (a.length >= 2) a[1] = mt(a[1]);
+        return a;
+      };
+      const bgmVol = Math.max(0, Number.isFinite(bgmVolume) ? bgmVolume : 1);
+      let left;
+      let right;
+      if (bgmVol > 0) {
+        const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
+        const nodes = new Map([[0, offline.destination]]);
+        const started = new Set();
+        const lastStopTime = new Map();
+        for (const op of window.__offlineBgmOps) {
+          if (op.type === 'stop') lastStopTime.set(op.id, op.when);
+        }
+        for (const op of window.__offlineBgmOps) {
+          if (op.type === 'createGain') {
+            const g = offline.createGain();
+            g.gain.value = op.value;
+            nodes.set(op.id, g);
+          } else if (op.type === 'createBiquadFilter') {
+            const f = offline.createBiquadFilter();
+            f.type = op.filterType || 'lowpass';
+            if (op.frequency) f.frequency.value = op.frequency;
+            if (op.q) f.Q.value = op.q;
+            nodes.set(op.id, f);
+          } else if (op.type === 'nodeParam') {
+            const n = nodes.get(op.id);
+            if (n && n[op.paramName] && typeof n[op.paramName][op.method] === 'function') {
+              try {
+                n[op.paramName][op.method](...mapArgs(op.method, op.args));
+              } catch {}
+            }
+          } else if (op.type === 'setBuffer') {
+            let src = nodes.get(op.id);
+            if (!src) {
+              src = offline.createBufferSource();
+              nodes.set(op.id, src);
+            }
+            src.buffer = op.buffer;
+          } else if (op.type === 'setProp') {
+            const n = nodes.get(op.id);
+            if (n) n[op.prop] = op.value;
+          } else if (op.type === 'connect') {
+            const from = nodes.get(op.from);
+            const to = nodes.get(op.to);
+            if (from && to) {
+              try {
+                from.connect(to);
+              } catch {}
+            }
+          } else if (op.type === 'setGainValue') {
+            const g = nodes.get(op.id);
+            if (g) {
+              try {
+                g.gain.setValueAtTime(op.value, mt(op.time || 0));
+              } catch {}
+            }
+          } else if (op.type === 'param') {
+            const g = nodes.get(op.id);
+            if (g && typeof g.gain[op.method] === 'function') {
+              try {
+                g.gain[op.method](...mapArgs(op.method, op.args));
+              } catch {}
+            }
+          } else if (op.type === 'start') {
+            if (op.preFreeze) continue;
+            const src = nodes.get(op.id);
+            if (!src || !src.buffer || started.has(op.id)) continue;
+            const whenAbs = Math.max(Number(op.when) || 0, Number(op.at) || 0);
+            const stopAt = lastStopTime.get(op.id);
+            if (stopAt !== undefined && stopAt <= startSec) continue; // over before the window
+            if (whenAbs >= endSec) continue;
+            let when = whenAbs - startSec;
+            let offset = Number(op.offset) || 0;
+            let duration = op.duration;
+            if (when < 0) {
+              // started before the window: begin mid-way
+              const elapsed = -when;
+              when = 0;
+              const bufDur = src.buffer.duration;
+              if (src.loop) {
+                const ls = src.loopStart || 0;
+                const le = src.loopEnd > 0 ? src.loopEnd : bufDur;
+                let pos = offset + elapsed;
+                if (pos >= le && le > ls) pos = ls + ((pos - ls) % (le - ls));
+                offset = pos;
+              } else {
+                offset += elapsed;
+                if (offset >= bufDur) continue;
+              }
+              if (duration !== undefined) {
+                duration -= elapsed;
+                if (duration <= 0) continue;
+              }
+            }
+            try {
+              if (duration !== undefined) src.start(when, offset, duration);
+              else src.start(when, offset);
+              started.add(op.id);
+            } catch {}
+          } else if (op.type === 'stop') {
+            const src = nodes.get(op.id);
+            if (src && started.has(op.id)) {
+              try {
+                src.stop(mt(lastStopTime.get(op.id) ?? op.when));
+              } catch {}
+            }
+          }
+        }
+        const rendered = await offline.startRendering();
+        left = rendered.getChannelData(0);
+        right = rendered.getChannelData(1);
+        if (bgmVol !== 1) {
+          for (let i = 0; i < left.length; i++) {
+            left[i] *= bgmVol;
+            right[i] *= bgmVol;
+          }
+        }
+      } else {
+        left = new Float32Array(totalSamples);
+        right = new Float32Array(totalSamples);
+      }
+
+      const sfxVol = Math.max(0, Number.isFinite(sfxVolume) ? sfxVolume : 1);
+      if (sfxVol > 0) {
+        for (const sfx of window.__offlineSfx) {
+          if (!sfx.buffer) continue;
+          const srcBuf = sfx.buffer;
+          const rate = (sfx.rate * srcBuf.sampleRate) / sampleRate;
+          const eventStart = Math.round((sfx.time - startSec) * sampleRate);
+          const end = Math.min(
+            totalSamples,
+            Math.ceil((sfx.time - startSec + sfx.length / sfx.rate) * sampleRate),
+            Math.ceil((sfx.stop - startSec) * sampleRate)
+          );
+          if (end <= 0 || eventStart >= totalSamples) continue;
+          const sfxGain = sfx.gain * sfxVol;
+          const src0 = srcBuf.getChannelData(0);
+          const src1 = srcBuf.numberOfChannels > 1 ? srcBuf.getChannelData(1) : src0;
+          const pan = Math.max(-1, Math.min(1, sfx.pan || 0));
+          const a = Math.cos(((pan + 1) * Math.PI) / 4);
+          const b = Math.sin(((pan + 1) * Math.PI) / 4);
+          const panL = Math.cos(((pan + 1) * Math.PI) / 2);
+          const panR = Math.sin(((pan + 1) * Math.PI) / 2);
+          const panL2 = Math.cos((pan * Math.PI) / 2);
+          const panR2 = Math.sin((pan * Math.PI) / 2);
+          const mono = srcBuf.numberOfChannels === 1;
+          const srcOffset = sfx.offset * srcBuf.sampleRate;
+          for (let frame = Math.max(0, eventStart); frame < end; frame++) {
+            const pos = srcOffset + (frame - eventStart) * rate;
+            const idx = Math.floor(pos);
+            if (idx < 0) continue;
+            if (idx + 1 >= src0.length) break;
+            const frac = pos - idx;
+            const l = src0[idx] + (src0[idx + 1] - src0[idx]) * frac;
+            const r = src1[idx] + (src1[idx + 1] - src1[idx]) * frac;
+            if (mono) {
+              left[frame] += l * sfxGain * a;
+              right[frame] += l * sfxGain * b;
+            } else if (pan <= 0) {
+              left[frame] += sfxGain * (l + r * panL);
+              right[frame] += sfxGain * r * panR;
+            } else {
+              left[frame] += sfxGain * l * panL2;
+              right[frame] += sfxGain * (r + l * panR2);
+            }
+          }
+        }
+      }
+
+      for (let i = 0; i < totalSamples; i++) {
+        if (left[i] > 1) left[i] = 1;
+        else if (left[i] < -1) left[i] = -1;
+        if (right[i] > 1) right[i] = 1;
+        else if (right[i] < -1) right[i] = -1;
+      }
+      return { sampleRate, left, right, totalSamples };
     }
 
     async __renderOfflineMix(durationSeconds, { bgmVolume = 1, sfxVolume = 1, mapBgmTime = null } = {}) {

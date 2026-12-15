@@ -4,7 +4,7 @@ const fsp = require('node:fs/promises');
 const { app, BrowserWindow, ipcMain, dialog, shell, net } = require('electron');
 const { hasPreparedClient, prepareClient } = require('./client-cache');
 const { readReplay } = require('./replay');
-const { renderReplay, previewReplay } = require('./renderer-engine');
+const { renderReplay, previewReplay, createClipServer } = require('./renderer-engine');
 
 // Ensure WebGL & autoplay work reliably in headless/hidden render windows
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -46,6 +46,8 @@ function parseCliArgs(argv) {
     resultScreen: true,
     splitRounds: false,
     previewMode: false,
+    clip: null,
+    clipServer: false,
     setupOnly: false,
     json: false,
   };
@@ -87,6 +89,12 @@ function parseCliArgs(argv) {
     else if (a === '--header') opts.header = true;
     else if (a === '--split-rounds') opts.splitRounds = true;
     else if (a === '--preview') opts.previewMode = true;
+    else if (a === '--clip-server') opts.clipServer = true;
+    else if (a === '--clip') {
+      // --clip <round>:<startSec>:<durSec>
+      const [r, s, d] = String(rest[++i] || '').split(':').map(Number);
+      if (Number.isFinite(s)) opts.clip = { round: Number.isFinite(r) ? r : 1, startSec: s, durSec: Number.isFinite(d) ? d : 3 };
+    }
     else if (a === '--setup') opts.setupOnly = true;
     else if (a === '--json') opts.json = true;
     else if (a === '--help' || a === '-h') opts.help = true;
@@ -99,7 +107,7 @@ function parseCliArgs(argv) {
 }
 
 async function runCli(opts) {
-  if (opts.help || (!opts.setupOnly && !opts.input)) {
+  if (opts.help || (!opts.setupOnly && !opts.clipServer && !opts.input)) {
     console.log(`
 Trdr — TETR.IO Renderer (uses TETR.IO engine with replay UI removed)
 
@@ -146,6 +154,51 @@ Options:
     });
     if (opts.json) emitJson({ type: 'setup-done', ready: true, cacheDir });
     else console.log('TETR.IO client setup complete.');
+    app.quit(0);
+    return;
+  }
+
+  if (opts.clipServer) {
+    // Engine-tab preview: stays running, renders clips on request (commands over a local TCP port)
+    const server = createClipServer({ cacheDir: getCacheDir(), emit: (obj) => process.stdout.write(`@@JSON@@${JSON.stringify(obj)}\n`) });
+    let finish;
+    const finished = new Promise((r) => {
+      finish = r;
+    });
+    const handleLine = (line) => {
+      if (!line) return;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (msg.cmd === 'render') server.render(msg);
+      else if (msg.cmd === 'stop') finish();
+    };
+    const net = require('node:net');
+    const controlServer = net.createServer((sock) => {
+      sock.setEncoding('utf8');
+      let buf = '';
+      sock.on('data', (chunk) => {
+        buf += chunk;
+        let nl;
+        while ((nl = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          handleLine(line);
+        }
+      });
+      sock.on('close', () => finish()); // UI went away
+      sock.on('error', () => {});
+    });
+    controlServer.on('error', () => {});
+    controlServer.listen(0, '127.0.0.1', () => {
+      process.stdout.write(`@@JSON@@${JSON.stringify({ type: 'control-port', port: controlServer.address().port })}\n`);
+    });
+    await finished;
+    controlServer.close();
+    await server.close();
     app.quit(0);
     return;
   }
@@ -268,7 +321,8 @@ Options:
     showScoreboard: opts.scoreboard,
     showWinnerScreen: opts.winnerScreen,
     showResultScreen: opts.resultScreen,
-    splitRounds: opts.splitRounds,
+    splitRounds: opts.clip ? false : opts.splitRounds,
+    clip: opts.clip,
     onProgress: (p) => {
       if (opts.json) {
         const now = Date.now();
