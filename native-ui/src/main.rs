@@ -287,6 +287,8 @@ fn start_clip(opts: &Value, id: u64, proxy: EventLoopProxy<UserEvent>, cache_dir
             })
             .unwrap_or(false);
         if !sent {
+            // the engine stopped answering: drop it so the next request starts a fresh one
+            stop_clip_server();
             if let Some(id) = take_pending(gen) {
                 send_resolve(&proxy, id, false, Value::String("Could not reach the preview engine.".to_string()));
             }

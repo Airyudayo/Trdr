@@ -960,6 +960,7 @@ function createClipServer({ cacheDir, emit }) {
     });
 
     const s = { key, ses, parsed, isZenith, ffmpegPath, resolvedEncoder, cur: null, win: null };
+    session = s; // set before registering IPC handlers, so a failed start can still be cleaned up
     const ensureVideoProc = (cur, mode) => {
       if (cur.videoProc) return;
       const args = mode === 'webcodecs'
@@ -1022,7 +1023,6 @@ function createClipServer({ cacheDir, emit }) {
     s.win.setContentSize(width, height);
     s.win.webContents.setZoomFactor(1);
     s.win.setMenuBarVisibility(false);
-    session = s;
     progress({ stage: 'Starting TETR.IO engine...', progress: 0.05 });
     await s.win.loadURL('https://tetr.io/');
     await s.win.webContents.insertCSS(HIDE_REPLAY_UI_CSS);
