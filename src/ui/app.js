@@ -389,10 +389,29 @@ const engineCheckControls = [
   ['spin', spinCheck],
 ];
 
+// Quick Play replays use 100% Background Opacity (no tower shade); the user's own value comes back after
+var qpBgActive = false;
+var bgOpacityBeforeQp = null;
+
+function applyQpBackgroundDefault(isQp) {
+  if (isQp && !qpBgActive) {
+    bgOpacityBeforeQp = bgOpacityRange.value;
+    qpBgActive = true;
+    bgOpacityRange.value = '100';
+  } else if (!isQp && qpBgActive) {
+    qpBgActive = false;
+    bgOpacityRange.value = bgOpacityBeforeQp ?? '85';
+  }
+  const label = document.getElementById('bgOpacityVal');
+  if (label) label.textContent = `${bgOpacityRange.value}%`;
+}
+
 function saveEngineConfig() {
   try {
     const data = {};
     for (const [key, el] of engineValueControls) data[key] = el.value;
+    // don't let the Quick Play value replace the user's saved Background Opacity
+    if (qpBgActive && bgOpacityBeforeQp !== null) data.bgOpacity = bgOpacityBeforeQp;
     for (const [key, el] of engineCheckControls) data[key] = el.checked;
     localStorage.setItem(ENGINE_STORAGE_KEY, JSON.stringify(data));
   } catch { }
@@ -445,7 +464,8 @@ loadEngineConfig();
 
 resetEngineBtn.addEventListener('click', () => {
   graphicsSelect.value = 'high';
-  bgOpacityRange.value = '85';
+  bgOpacityRange.value = qpBgActive ? '100' : '85';
+  if (qpBgActive) bgOpacityBeforeQp = '85';
   boardOpacityRange.value = '85';
   gridOpacityRange.value = '10';
   shadowOpacityRange.value = '15';
@@ -641,8 +661,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     populateRoundsChecklist(info.roundCount || 1, Boolean(info.singleplayer));
     const modeLower = String(info.mode || '').toLowerCase();
     const isQp2 = modeLower === 'zenith' || modeLower === 'zenithex';
-    // Quick Play's tower ignores TETR.IO's Background setting
-    document.getElementById('bgOpacityNote')?.classList.toggle('hidden', !isQp2);
+    applyQpBackgroundDefault(isQp2);
     if (isQp2) {
       countdownCheck.checked = false;
       countdownCheck.disabled = true;

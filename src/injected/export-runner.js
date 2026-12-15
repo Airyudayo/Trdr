@@ -814,7 +814,11 @@ window.__runReplayExport = async function ({
       }
 
       if (window.__zenithPres?._panelSoil?.darkover) {
-        window.__zenithPres._panelSoil.darkover.alpha = 0;
+        // Quick Play: TETR.IO shades the tower between 80% dark and none. The slider runs linearly across
+        // that range: 0% = 80% dark (TETR.IO's darkest), 100% = no shade (TETR.IO's brightest).
+        const bgSetting = Number(native.settings?.video?.background ?? bgOpacity / 100);
+        const bgFrac = Math.max(0, Math.min(1, Number.isFinite(bgSetting) ? bgSetting : 1));
+        window.__zenithPres._panelSoil.darkover.alpha = 0.8 * (1 - bgFrac);
       }
 
       if (i < 60) {
