@@ -1448,6 +1448,13 @@ function toggleClipPlayback() {
 }
 
 clipEl('clipPlayBtn')?.addEventListener('click', toggleClipPlayback);
+clipEl('clipVideo')?.addEventListener('error', () => {
+  const video = clipEl('clipVideo');
+  if (!video?.getAttribute('src')) return;
+  const err = video.error;
+  // show why the clip can't play (e.g. a missing video decoder on Linux)
+  setClipOverlay(`Can't play the preview clip (media error ${err?.code ?? '?'}${err?.message ? `: ${err.message}` : ''})`);
+});
 clipEl('clipVideo')?.addEventListener('click', toggleClipPlayback);
 for (const ev of ['play', 'pause', 'ended']) {
   clipEl('clipVideo')?.addEventListener(ev, syncClipPlayBtn);
@@ -1461,6 +1468,7 @@ function hideClipVideo() {
     video.load();
     video.classList.add('hidden');
   }
+  releaseClipBlob();
   clipEl('clipPlaceholder')?.classList.remove('hidden');
   clipState.hasVideo = false;
   syncClipPlayBtn();
@@ -1537,10 +1545,33 @@ async function requestClip() {
   }
 }
 
-function showClip(url) {
+var clipBlobUrl = null;
+
+function releaseClipBlob() {
+  if (clipBlobUrl) {
+    URL.revokeObjectURL(clipBlobUrl);
+    clipBlobUrl = null;
+  }
+}
+
+async function showClip(url) {
   const video = clipEl('clipVideo');
   if (!video || !url) return;
-  video.src = url;
+  const seq = clipState.seq;
+  // Load the clip into memory first: WebKitGTK (Linux) can't play video straight from the app:// protocol
+  let src = url;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    if (seq !== clipState.seq) return;
+    releaseClipBlob();
+    clipBlobUrl = URL.createObjectURL(blob.type ? blob : new Blob([blob], { type: 'video/mp4' }));
+    src = clipBlobUrl;
+  } catch {
+    if (seq !== clipState.seq) return;
+  }
+  video.src = src;
   video.classList.remove('hidden');
   clipEl('clipPlaceholder')?.classList.add('hidden');
   clipState.hasVideo = true;
