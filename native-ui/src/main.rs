@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::io::Write;
 use std::net::TcpStream;
-use std::process::{Child, ChildStdin};
+use std::process::Child;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
@@ -69,9 +69,6 @@ const INIT_SCRIPT: &str = r#"
     getPlayerMini: (userId) => invoke('getPlayerMini', { userId }),
     startRender: (options) => invoke('startRender', { options }),
     stopRender: () => invoke('stopRender'),
-    startPreview: (options) => invoke('startPreview', { options }),
-    previewCommand: (cmd) => invoke('previewCommand', { cmd }),
-    stopPreview: () => invoke('stopPreview'),
     renderClip: (options) => invoke('renderClip', { options }),
     stopClip: () => invoke('stopClip'),
     openFolder: (filePath) => invoke('openFolder', { filePath }),
@@ -348,8 +345,6 @@ fn handle_ipc_request(
     cache_dir: PathBuf,
     active_child: Arc<Mutex<Option<Child>>>,
     cancel_flag: Arc<AtomicBool>,
-    preview_child: Arc<Mutex<Option<Child>>>,
-    preview_stdin: Arc<Mutex<Option<ChildStdin>>>,
 ) {
     let Ok(v) = serde_json::from_str::<Value>(req_str) else {
         return;
@@ -515,29 +510,6 @@ fn handle_ipc_request(
                 WorkerEvent::SetupDone => {}
             });
         }
-        "startPreview" => {
-            let opts = args.get("options").cloned().unwrap_or(Value::Null);
-            let job = parse_render_job(&opts);
-            let proxy_ev = proxy.clone();
-            worker::spawn_preview(job, preview_child, preview_stdin, move |ev| match ev {
-                WorkerEvent::Progress(p) => {
-                    let _ = proxy_ev.send_event(UserEvent::Progress(p));
-                }
-                WorkerEvent::Error(msg) => {
-                    let _ = proxy_ev.send_event(UserEvent::Progress(json!({
-                        "type": "preview-error",
-                        "message": msg,
-                    })));
-                }
-                WorkerEvent::Stopped => {
-                    let _ = proxy_ev.send_event(UserEvent::Progress(json!({
-                        "type": "preview-stopped",
-                    })));
-                }
-                _ => {}
-            });
-            send_resolve(&proxy, id, true, Value::Bool(true));
-        }
         "renderClip" => {
             let opts = args.get("options").cloned().unwrap_or(Value::Null);
             start_clip(&opts, id, proxy, &cache_dir);
@@ -548,17 +520,6 @@ fn handle_ipc_request(
             std::thread::spawn(move || {
                 let _serial = CLIP_SPAWN_LOCK.lock();
                 stop_clip_server();
-                send_resolve(&proxy, id, true, Value::Bool(true));
-            });
-        }
-        "previewCommand" => {
-            let cmd = args.get("cmd").cloned().unwrap_or(Value::Null);
-            let ok = worker::send_preview_command(&preview_stdin, &cmd);
-            send_resolve(&proxy, id, true, Value::Bool(ok));
-        }
-        "stopPreview" => {
-            std::thread::spawn(move || {
-                worker::stop_preview(&preview_child, &preview_stdin);
                 send_resolve(&proxy, id, true, Value::Bool(true));
             });
         }
@@ -697,8 +658,6 @@ fn main() -> wry::Result<()> {
     let cache_dir = replay::get_cache_dir();
     let active_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
     let cancel_flag = Arc::new(AtomicBool::new(false));
-    let preview_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-    let preview_stdin: Arc<Mutex<Option<ChildStdin>>> = Arc::new(Mutex::new(None));
 
     let ipc_proxy = proxy.clone();
     let drop_proxy = proxy.clone();
@@ -738,8 +697,6 @@ fn main() -> wry::Result<()> {
     let webview = builder.build(&window)?;
 
     let child_on_exit = active_child.clone();
-    let preview_on_exit = preview_child.clone();
-    let preview_stdin_on_exit = preview_stdin.clone();
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
@@ -752,7 +709,6 @@ fn main() -> wry::Result<()> {
                         worker::kill_child_tree(child);
                     }
                 }
-                worker::stop_preview(&preview_on_exit, &preview_stdin_on_exit);
                 stop_clip_server();
                 *control_flow = ControlFlow::Exit;
             }
@@ -764,8 +720,6 @@ fn main() -> wry::Result<()> {
                         cache_dir.clone(),
                         active_child.clone(),
                         cancel_flag.clone(),
-                        preview_child.clone(),
-                        preview_stdin.clone(),
                     );
                 }
                 UserEvent::ResolveIpc { id, ok, payload } => {
@@ -806,8 +760,7 @@ fn main() -> wry::Result<()> {
                                 worker::kill_child_tree(child);
                             }
                         }
-                        worker::stop_preview(&preview_on_exit, &preview_stdin_on_exit);
-                        stop_clip_server();
+                                stop_clip_server();
                         *control_flow = ControlFlow::Exit;
                     }
                     _ => {}
