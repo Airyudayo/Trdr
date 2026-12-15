@@ -228,6 +228,9 @@
         return a;
       };
       const totalSamples = Math.max(1, Math.ceil(durationSeconds * sampleRate));
+      const bgmVol = Math.max(0, Number.isFinite(bgmVolume) ? bgmVolume : 1);
+      let left, right;
+      if (bgmVol > 0) {
       const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
       const nodes = new Map([[0, offline.destination]]);
       const stoppedNodes = new Set();
@@ -308,11 +311,15 @@
       }
 
       const rendered = await offline.startRendering();
-      const left = rendered.getChannelData(0);
-      const right = rendered.getChannelData(1);
+      left = rendered.getChannelData(0);
+      right = rendered.getChannelData(1);
+      } else {
+        // No BGM in this pass: skip rendering the music graph
+        left = new Float32Array(totalSamples);
+        right = new Float32Array(totalSamples);
+      }
 
-      const bgmVol = Math.max(0, Number.isFinite(bgmVolume) ? bgmVolume : 1);
-      if (bgmVol !== 1) {
+      if (bgmVol > 0 && bgmVol !== 1) {
         for (let i = 0; i < left.length; i++) {
           left[i] *= bgmVol;
           right[i] *= bgmVol;
@@ -338,23 +345,29 @@
           const pan = Math.max(-1, Math.min(1, sfx.pan || 0));
           const a = Math.cos(((pan + 1) * Math.PI) / 4);
           const b = Math.sin(((pan + 1) * Math.PI) / 4);
+          const panL = Math.cos(((pan + 1) * Math.PI) / 2);
+          const panR = Math.sin(((pan + 1) * Math.PI) / 2);
+          const panL2 = Math.cos((pan * Math.PI) / 2);
+          const panR2 = Math.sin((pan * Math.PI) / 2);
+          const mono = srcBuf.numberOfChannels === 1;
+          const srcOffset = sfx.offset * srcBuf.sampleRate;
 
           for (let frame = eventStart; frame < end; frame++) {
-            const pos = sfx.offset * srcBuf.sampleRate + (frame - eventStart) * rate;
+            const pos = srcOffset + (frame - eventStart) * rate;
             const idx = Math.floor(pos);
             if (idx + 1 >= src0.length) break;
             const frac = pos - idx;
             const l = src0[idx] + (src0[idx + 1] - src0[idx]) * frac;
             const r = src1[idx] + (src1[idx + 1] - src1[idx]) * frac;
-            if (srcBuf.numberOfChannels === 1) {
+            if (mono) {
               left[frame] += l * sfxGain * a;
               right[frame] += l * sfxGain * b;
             } else if (pan <= 0) {
-              left[frame] += sfxGain * (l + r * Math.cos(((pan + 1) * Math.PI) / 2));
-              right[frame] += sfxGain * r * Math.sin(((pan + 1) * Math.PI) / 2);
+              left[frame] += sfxGain * (l + r * panL);
+              right[frame] += sfxGain * r * panR;
             } else {
-              left[frame] += sfxGain * l * Math.cos((pan * Math.PI) / 2);
-              right[frame] += sfxGain * (r + l * Math.sin((pan * Math.PI) / 2));
+              left[frame] += sfxGain * l * panL2;
+              right[frame] += sfxGain * (r + l * panR2);
             }
           }
         }

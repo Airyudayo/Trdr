@@ -1786,7 +1786,7 @@ window.__runReplayExport = async function ({
       bgmMix = await audioCtx.__renderOfflineMix(videoSec, { bgmVolume, sfxVolume: 0, mapBgmTime: toVideoTime });
     }
 
-    const chunkSize = 16384;
+    const chunkSize = 262144;
     let totalAudioSamplesSent = 0;
     for (const rr of roundRanges) {
       const targetCumulativeSamples = Math.round((rr.endFrame / fps) * sampleRate);
