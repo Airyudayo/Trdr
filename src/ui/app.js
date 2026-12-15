@@ -1589,6 +1589,7 @@ async function showClip(url) {
     video.muted = true;
     video.play().catch(() => {});
   });
+  updateClipUi();
 }
 
 function handleClipProgress(data) {

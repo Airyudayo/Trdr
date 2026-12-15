@@ -831,6 +831,19 @@ window.__runReplayExport = async function ({
             });
             await window.__timeline.yield();
           }
+          // Pre-roll: draw the last 2 s before the clip (not encoded), so effects held back
+          // while fast-forwarding play out here instead of bursting on the clip's first frame
+          if (i / fps >= clip.startSec - 2) {
+            try {
+              centerGameplayStage();
+              native.app.renderer.clear();
+              native.app.renderer.render(native.app.stage);
+              if (native.foreground?.view && native.foreground.view.width > 0) {
+                native.foreground.renderer.clear();
+                native.foreground.renderer.render(native.foreground.stage);
+              }
+            } catch {}
+          }
           continue;
         }
         if (clipAudioStart === null) {
