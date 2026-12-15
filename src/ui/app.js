@@ -407,7 +407,13 @@ function loadEngineConfig() {
     const data = JSON.parse(raw);
     if (!data || typeof data !== 'object') return;
     for (const [key, el] of engineValueControls) {
-      if (data[key] !== undefined) el.value = String(data[key]);
+      if (data[key] !== undefined) {
+        if (key === 'shakiness') {
+          el.value = String(Math.max(0, Math.min(110, Number(data[key]) || 0)));
+        } else {
+          el.value = String(data[key]);
+        }
+      }
     }
     for (const [key, el] of engineCheckControls) {
       if (typeof data[key] === 'boolean') el.checked = data[key];
@@ -437,7 +443,7 @@ loadEngineConfig();
 
 resetEngineBtn.addEventListener('click', () => {
   graphicsSelect.value = 'high';
-  bgOpacityRange.value = '100';
+  bgOpacityRange.value = '85';
   boardOpacityRange.value = '85';
   gridOpacityRange.value = '10';
   shadowOpacityRange.value = '15';
@@ -1330,8 +1336,8 @@ function buildJobOptions() {
     bloom: Number(bloomRange.value) / 100,
     chroma: Number(chromaRange.value) / 100,
     flashwave: Number(flashwaveRange.value) / 100,
-    bounciness: Number(bouncinessRange.value) / 100,
-    shakiness: Number(shakinessRange.value) / 100,
+    bounciness: Math.max(0, Math.min(2, Number(bouncinessRange.value) / 100)),
+    shakiness: Math.max(0, Math.min(1.1, Number(shakinessRange.value) / 100)),
     actiontext: actionTextSelect.value,
     colorshadow: colorShadowCheck.checked,
     kos: kosCheck.checked,

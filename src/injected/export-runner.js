@@ -280,7 +280,35 @@ window.__runReplayExport = async function ({
   bridge.notifyEncoderMode?.(usingWebCodecs ? 'webcodecs' : 'ffmpeg-pipe');
 
   const boardShiftX = !singleplayer ? -Math.round(width * 0.0025) : 0;
+  // Right board on top, so its action text isn't hidden under the left board
+  const keepBoardOrder = () => {
+    const stage = native.app?.stage;
+    if (!stage) return;
+    const layers = [];
+    const visit = (node, depth) => {
+      if (!node?.children || depth > 3) return;
+      for (const c of node.children) {
+        if (c && (c.name === 'gSceneBG' || c.name === 'gSceneFG')) layers.push(c);
+        else visit(c, depth + 1);
+      }
+    };
+    visit(stage, 0);
+    // Rank only within the same round; newer rounds stay on top
+    const gen = window.__trdrBoardGen || 0;
+    const seen = (window.__trdrBoardSeen ??= new WeakMap());
+    for (const layer of layers) {
+      const boards = layer.children.filter((c) => c && !c.destroyed && c.visible);
+      for (const b of boards) if (!seen.has(b)) seen.set(b, gen);
+      if (boards.length < 2) continue;
+      boards.sort((a, b) => seen.get(a) - seen.get(b) || a.x - b.x);
+      boards.forEach((b, rank) => {
+        const z = Math.round((Number(b.zIndex) || 0) * 1000) / 1000 + rank * 1e-6;
+        if (b.zIndex !== z) b.zIndex = z;
+      });
+    }
+  };
   const centerGameplayStage = () => {
+    try { if (!singleplayer) keepBoardOrder(); } catch {}
     if (!boardShiftX || !native.app?.stage?.children) return;
     const ch = native.app.stage.children;
     const bgIdx = ch.findIndex((c) => c?.name === 'bgContainer');
@@ -344,7 +372,7 @@ window.__runReplayExport = async function ({
     const top = 16 * hk + offsetY; // #referee top: 1em
     const radius = 4 * hk;
     const titleH = 22 * k;
-    const rowGap = 3 * hk;
+    const rowGap = 0; // title and score row form one block
     const rowH = 40 * k;
     const plateW = 176 * k; // fixed 11em
     const sepW = 30 * k;
@@ -359,7 +387,7 @@ window.__runReplayExport = async function ({
     ctx.textBaseline = 'middle';
 
     // Title bar
-    refRoundRect(left, top, fullW, titleH, radius, 'rgba(0, 0, 0, 0.6)');
+    refRoundRect(left, top, fullW, titleH, [radius, radius, 0, 0], 'rgba(0, 0, 0, 0.6)');
     ctx.font = `normal ${16 * k}px ${REF_FONT}`;
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
@@ -371,16 +399,16 @@ window.__runReplayExport = async function ({
       // Trdr gradient: solid dark tint near the score box, fading to transparent outward
       const g = ctx.createLinearGradient(rightSide ? x : x + plateW, 0, rightSide ? x + plateW : x, 0);
       const inner = `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.5 * f)).join(', ')}, ${(0.85 + 0.13 * f).toFixed(3)})`;
+      // dark behind the name, player colour at the outer edge
       g.addColorStop(0, inner);
-      g.addColorStop(0.35, inner);
-      // keep the outer end visible so the plate edge lines up with the title bar
-      g.addColorStop(1, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * (0.5 + 0.5 * f))).join(', ')}, ${(0.3 + 0.1 * f).toFixed(3)})`);
-      refRoundRect(x, y, plateW, rowH, radius, g);
+      g.addColorStop(0.55, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.25)).join(', ')}, 0.7)`);
+      g.addColorStop(1, `rgba(${dark.map((v, i) => Math.round(v + (col[i] - v) * 0.9)).join(', ')}, 0.6)`);
+      refRoundRect(x, y, plateW, rowH, [0, 0, radius, radius], g);
 
       // Score box (pops and brightens on the flash)
       ctx.font = fScore;
       const bw0 = ctx.measureText(String(score)).width + 20 * k;
-      const pop = 1 + 0.08 * f;
+      const pop = 1; // no grow on flash
       const bw = bw0 * pop;
       const bh = rowH * pop;
       const bx0 = rightSide ? x : x + plateW - bw0;
@@ -447,9 +475,20 @@ window.__runReplayExport = async function ({
 
   for (let rIdx = 0; rIdx < targetRounds.length; rIdx++) {
     const roundNum = targetRounds[rIdx];
-    window.__enableReplayCountdown = isZenith ? false : (Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0));
+    // Opened by the game's own next-round flow?
+    const autoAdvanced = !singleplayer && window.__trdrAutoNextInto === roundNum;
+    window.__trdrAutoNextInto = null;
+    if (!autoAdvanced) {
+      window.__enableReplayCountdown = isZenith ? false : (Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0));
+    }
 
-    if (!singleplayer) {
+    if (autoAdvanced) {
+      if (restoreInterRoundBgm) {
+        restoreInterRoundBgm();
+        restoreInterRoundBgm = null;
+      }
+      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // newer round on top
+    } else if (!singleplayer) {
       let roundBtn = null;
       for (let w = 0; w < 120; w++) {
         const btns = document.querySelectorAll('#multilog .multilog_result');
@@ -468,13 +507,42 @@ window.__runReplayExport = async function ({
         restoreInterRoundBgm();
         restoreInterRoundBgm = null;
       }
+      window.__trdrBoardGen = (window.__trdrBoardGen || 0) + 1; // newer round on top
       roundBtn.click();
     } else {
       startEl.click();
     }
 
+    // Consecutive rounds: use TETR.IO's next-round mode (original transition)
+    const autoNext = !singleplayer && targetRounds[rIdx + 1] === roundNum + 1;
+    document.getElementById('replaytools_button_nextround')?.classList.toggle('active', autoNext);
+    let nextCountdownSet = false;
+    let roundEndFrame = -1;
+    const boardsStillShowing = () => {
+      const stage = native.app?.stage;
+      if (!stage) return false;
+      const screenH = native.app.screen?.height || height;
+      let showing = false;
+      const visit = (node, depth) => {
+        if (!node?.children || depth > 3 || showing) return;
+        for (const c of node.children) {
+          if (c && (c.name === 'gSceneBG' || c.name === 'gSceneFG')) {
+            for (const b of c.children) {
+              if (!b || b.destroyed || !b.visible || b.alpha <= 0.02) continue;
+              const bnd = b.getBounds();
+              if (bnd.bottom > 0 && bnd.top < screenH) showing = true;
+            }
+          } else visit(c, depth + 1);
+        }
+      };
+      visit(stage, 0);
+      return showing;
+    };
+    let rtWasEnabled = false;
+
     // Step only until the replay view opens (#replay is visible), BEFORE the countdown plays
-    for (let i = 0; i < 120; i++) {
+    // (skipped if the game already opened this round)
+    for (let i = 0; i < (autoAdvanced ? 0 : 120); i++) {
       window.__timeline.step(1000 / 60);
       await Promise.resolve();
       const replayEl = document.getElementById('replay');
@@ -609,15 +677,36 @@ window.__runReplayExport = async function ({
         started = true;
       }
 
-      if (started && ((rt && rt.classList.contains('hidden')) || (replayEl && replayEl.classList.contains('hidden')))) {
-        roundFinished = true;
-        break;
+      const replayClosed = (rt && rt.classList.contains('hidden')) || (replayEl && replayEl.classList.contains('hidden'));
+      if (started && replayClosed) {
+        // Last round with winner screen: let the surviving board finish fading out first
+        if (shouldShowWinnerScreen) {
+          if (roundEndFrame < 0) roundEndFrame = i;
+          const waited = (i - roundEndFrame) / fps;
+          if (waited < 3.5 && boardsStillShowing()) {
+            // keep capturing
+          } else {
+            roundFinished = true;
+            break;
+          }
+        } else {
+          roundFinished = true;
+          break;
+        }
+      }
+
+      if (rt && !rt.classList.contains('disabled')) rtWasEnabled = true;
+      if (autoNext && rtWasEnabled && rt?.classList.contains('disabled') && !nextCountdownSet) {
+        // round ended: hand the next round its countdown setting
+        window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
+        nextCountdownSet = true;
       }
 
       if (!singleplayer && started && dataReplayEl) {
         const curSpans = [...dataReplayEl.querySelectorAll(':scope > span')].map((el) => el.textContent);
         const curRound = Number(curSpans[2] || dataReplayEl.textContent?.match(/round\s+(\d+)/i)?.[1] || roundNum);
         if (curRound !== roundNum) {
+          if (autoNext && curRound === roundNum + 1) window.__trdrAutoNextInto = curRound;
           roundFinished = true;
           break;
         }
@@ -638,9 +727,6 @@ window.__runReplayExport = async function ({
       if (window.__zenithPres?._panelSoil?.darkover) {
         window.__zenithPres._panelSoil.darkover.alpha = 0;
       }
-      if (bgOpacity < 100 && native.app.stage?.children?.length > 0) {
-        native.app.stage.children[0].alpha = Math.max(0, Math.min(1, bgOpacity / 100));
-      }
 
       if (i < 60) {
         await waitForTextures(8000);
@@ -651,13 +737,14 @@ window.__runReplayExport = async function ({
       native.app.renderer.clear();
       native.app.renderer.render(native.app.stage);
 
-      if (bgOpacity < 100) {
+      {
+        // black base under the canvas
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, width, height);
       }
       if (window.__zenithPres) {
         ctx.save();
-        ctx.filter = 'brightness(1.32)';
+        ctx.filter = 'brightness(1.62)';
       }
       ctx.drawImage(
         native.app.view,
@@ -900,9 +987,6 @@ window.__runReplayExport = async function ({
         }
 
         // Keep TETR.IO's Pixi stage animating underneath
-        if (bgOpacity < 100 && native.app.stage?.children?.length > 0) {
-          native.app.stage.children[0].alpha = Math.max(0, Math.min(1, bgOpacity / 100));
-        }
         centerGameplayStage();
         native.app.renderer.clear();
         native.app.renderer.render(native.app.stage);
@@ -1301,16 +1385,13 @@ window.__runReplayExport = async function ({
           await Promise.allSettled([...window.__offlineBgmJobs]);
         }
 
-        if (bgOpacity < 100 && native.app.stage?.children?.length > 0) {
-          native.app.stage.children[0].alpha = Math.max(0, Math.min(1, bgOpacity / 100));
-        }
         native.app.renderer.clear();
         native.app.renderer.render(native.app.stage);
         ctx.fillStyle = '#000000';
         ctx.fillRect(0, 0, width, height);
         if (window.__zenithPres) {
           ctx.save();
-          ctx.filter = 'brightness(1.32)';
+          ctx.filter = 'brightness(1.62)';
         }
         ctx.drawImage(native.app.view, 0, 0, native.app.view.width, native.app.view.height, 0, 0, width, height);
         if (window.__zenithPres) ctx.restore();
@@ -1664,8 +1745,31 @@ window.__runReplayExport = async function ({
   let sampleRate = 48000;
 
   if (audioCtx && typeof audioCtx.__renderOfflineMix === 'function') {
-    const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume, sfxVolume });
+    // Mix the music on the video clock so it doesn't jump between rounds
+    const splitBgm = roundRanges.length > 1;
+    const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume: splitBgm ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;
+    let bgmMix = null;
+    if (splitBgm && bgmVolume > 0) {
+      const segs = roundRanges.map((rr) => {
+        const v0 = rr.startFrame / fps;
+        const dur = (rr.endFrame - rr.startFrame) / fps;
+        return { t0: rr.audioStartSec, t1: rr.audioStartSec + dur, v0, v1: v0 + dur };
+      });
+      const toVideoTime = (t) => {
+        if (t <= segs[0].t0) return segs[0].v0 + (t - segs[0].t0);
+        for (let k = 0; k < segs.length; k++) {
+          const sg = segs[k];
+          if (t <= sg.t1) return sg.v0 + (t - sg.t0);
+          const next = segs[k + 1];
+          if (next && t < next.t0) return sg.v1; // inside a between-rounds gap: hold
+        }
+        const last = segs[segs.length - 1];
+        return last.v1 + (t - last.t1);
+      };
+      const videoSec = segs[segs.length - 1].v1 + 0.1;
+      bgmMix = await audioCtx.__renderOfflineMix(videoSec, { bgmVolume, sfxVolume: 0, mapBgmTime: toVideoTime });
+    }
 
     const chunkSize = 16384;
     let totalAudioSamplesSent = 0;
@@ -1674,13 +1778,24 @@ window.__runReplayExport = async function ({
       const neededSamples = Math.max(0, targetCumulativeSamples - totalAudioSamplesSent);
       const startSample = Math.max(0, Math.round(rr.audioStartSec * sampleRate));
       const endSample = Math.min(mix.totalSamples, startSample + neededSamples);
+      const chunkStartTotal = totalAudioSamplesSent;
       totalAudioSamplesSent += Math.max(0, endSample - startSample);
       for (let offset = startSample; offset < endSample; offset += chunkSize) {
         const len = Math.min(chunkSize, endSample - offset);
         const interleaved = new Float32Array(len * 2);
+        const outBase = chunkStartTotal + (offset - startSample);
         for (let k = 0; k < len; k++) {
-          interleaved[k * 2] = mix.left[offset + k];
-          interleaved[k * 2 + 1] = mix.right[offset + k];
+          let l = mix.left[offset + k];
+          let r = mix.right[offset + k];
+          if (bgmMix) {
+            const j = outBase + k;
+            if (j < bgmMix.totalSamples) {
+              l = Math.max(-1, Math.min(1, l + bgmMix.left[j]));
+              r = Math.max(-1, Math.min(1, r + bgmMix.right[j]));
+            }
+          }
+          interleaved[k * 2] = l;
+          interleaved[k * 2 + 1] = r;
         }
         await bridge.sendAudioChunk(interleaved);
       }

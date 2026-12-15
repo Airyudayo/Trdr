@@ -279,7 +279,7 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
       const extraCss = payload.isProfileModal
         ? `
         html, body { width: 100% !important; height: 100% !important; background: transparent !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
-        .oob_modal.tetra_modal { position: relative !important; top: 0 !important; left: 0 !important; transform: none !important; margin: 24px !important; opacity: 1 !important; animation: none !important; transition: none !important; max-height: none !important; background-color: rgba(36, 62, 37, 0.7) !important; }
+        .oob_modal.tetra_modal { position: relative !important; top: 0 !important; left: 0 !important; transform: none !important; margin: 24px !important; opacity: 1 !important; animation: none !important; transition: none !important; max-height: none !important; background-color: rgba(36, 62, 37, 0.91) !important; }
         .tetra_modal_close, .tetra_modal_action, .tetra_modal_jump { display: none !important; }
       `
         : `
@@ -292,6 +292,8 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
         #footer { position: fixed !important; left: 0 !important; right: 0 !important; bottom: 0 !important; margin: 0 !important; height: 34px !important; width: 100% !important; max-width: none !important; background: ${footerBg} !important; border-top: 1.5px solid ${footerBorder} !important; display: ${isZenith ? 'none' : 'flex'} !important; align-items: center !important; padding: 0 18px !important; box-sizing: border-box !important; z-index: 50 !important; opacity: 1 !important; transform: none !important; }
         #footer > *:not(#footer_text) { display: none !important; }
         #footer_text { font-family: HUN, sans-serif !important; font-size: 16px !important; font-weight: 600 !important; letter-spacing: 0.04em !important; color: ${footerTextCol} !important; text-transform: uppercase !important; line-height: 1 !important; white-space: nowrap !important; }
+        #handling_item_arr::after, #handling_item_das::after { content: 'F'; opacity: .3; font-size: .6em; text-shadow: none; }
+        #handling_item_sdf::after { content: 'X'; opacity: .3; font-size: .6em; text-shadow: none; }
         #results_starter_anchor, #results_replayinfo_anchor, .watchreplay, .tweetreplay, .downloadreplay, #resubmitreplay_results, .disputed_submission, .retry_submission, #ceriad-soloresults-lb, #multilog_back, #multilog_download, #multilog_watch { display: none !important; }
       `;
       const html = `<!DOCTYPE html><html class="${payload.htmlClass || ''}" style="${payload.htmlStyle || ''}"><head><base href="https://tetr.io/">${payload.headHtml || ''}<style>${extraCss}</style></head><body class="${payload.bodyClass || ''}" style="${payload.bodyStyle || ''}" ${payload.bodyDataAttrs || ''}>${payload.resultsHtml}${payload.footerHtml || ''}</body></html>`;
@@ -622,7 +624,15 @@ async function renderReplay({
   }
 
   const videoOverrides = { ...(engineSettings || {}) };
+  if (typeof videoOverrides.bounciness === 'number' && Number.isFinite(videoOverrides.bounciness)) {
+    videoOverrides.bounciness = Math.max(0, Math.min(2, videoOverrides.bounciness));
+  }
+  if (typeof videoOverrides.shakiness === 'number' && Number.isFinite(videoOverrides.shakiness)) {
+    videoOverrides.shakiness = Math.max(0, Math.min(1.1, videoOverrides.shakiness));
+  }
   if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
+  // Slider = TETR.IO's own Background setting
+  else if (Number.isFinite(Number(bgOpacity))) videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
   if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
     videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
   }
@@ -926,7 +936,15 @@ async function previewReplay({
   const prevH = Math.max(180, Math.round(prevW / aspect));
 
   const videoOverrides = { ...(engineSettings || {}) };
+  if (typeof videoOverrides.bounciness === 'number' && Number.isFinite(videoOverrides.bounciness)) {
+    videoOverrides.bounciness = Math.max(0, Math.min(2, videoOverrides.bounciness));
+  }
+  if (typeof videoOverrides.shakiness === 'number' && Number.isFinite(videoOverrides.shakiness)) {
+    videoOverrides.shakiness = Math.max(0, Math.min(1.1, videoOverrides.shakiness));
+  }
   if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
+  // Slider = TETR.IO's own Background setting
+  else if (Number.isFinite(Number(bgOpacity))) videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
   if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
     videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
   }

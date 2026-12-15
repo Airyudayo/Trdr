@@ -32,7 +32,7 @@ function parseCliArgs(argv) {
     appearance: '',
     graphics: 'high',
     encoder: 'auto',
-    bgOpacity: 100,
+    bgOpacity: 85,
     boardOpacity: 85,
     bgmVolume: 1,
     sfxVolume: 1,
@@ -152,37 +152,61 @@ Options:
 
   if (opts.previewMode) {
     let controller = null;
-    let stdinBuf = '';
     const abortCtrl = new AbortController();
+    const handleControlLine = (line) => {
+      if (!line) return;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.cmd === 'play') controller?.play?.();
+        else if (msg.cmd === 'pause') controller?.pause?.();
+        else if (msg.cmd === 'step') controller?.step?.(msg.frames);
+        else if (msg.cmd === 'seek') {
+          if (msg.global || msg.round == null) controller?.seekGlobal?.(msg.timeSec);
+          else controller?.seek?.(msg.round, msg.timeSec);
+        }
+        else if (msg.cmd === 'round') controller?.seek?.(msg.round, 0);
+        else if (msg.cmd === 'updateOptions') controller?.updateOptions?.(msg.options);
+        else if (msg.cmd === 'stop') {
+          controller?.stop?.();
+          abortCtrl.abort();
+        }
+      } catch {}
+    };
+    const makeLineReader = () => {
+      let buf = '';
+      return (chunk) => {
+        buf += chunk;
+        let nl;
+        while ((nl = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          handleControlLine(line);
+        }
+      };
+    };
+    // Windows can't read piped stdin, so commands also arrive on a local TCP port
+    let stdinWorks = false;
+    const onStdinChunk = makeLineReader();
     process.stdin.setEncoding('utf8');
     process.stdin.on('data', (chunk) => {
-      stdinBuf += chunk;
-      let nl;
-      while ((nl = stdinBuf.indexOf('\n')) !== -1) {
-        const line = stdinBuf.slice(0, nl).trim();
-        stdinBuf = stdinBuf.slice(nl + 1);
-        if (!line) continue;
-        try {
-          const msg = JSON.parse(line);
-          if (msg.cmd === 'play') controller?.play?.();
-          else if (msg.cmd === 'pause') controller?.pause?.();
-          else if (msg.cmd === 'step') controller?.step?.(msg.frames);
-          else if (msg.cmd === 'seek') {
-            if (msg.global || msg.round == null) controller?.seekGlobal?.(msg.timeSec);
-            else controller?.seek?.(msg.round, msg.timeSec);
-          }
-          else if (msg.cmd === 'round') controller?.seek?.(msg.round, 0);
-          else if (msg.cmd === 'updateOptions') controller?.updateOptions?.(msg.options);
-          else if (msg.cmd === 'stop') {
-            controller?.stop?.();
-            abortCtrl.abort();
-          }
-        } catch {}
-      }
+      stdinWorks = true;
+      onStdinChunk(chunk);
     });
     process.stdin.on('end', () => {
+      if (!stdinWorks) return;
       controller?.stop?.();
       abortCtrl.abort();
+    });
+    const net = require('node:net');
+    const controlServer = net.createServer((sock) => {
+      sock.setEncoding('utf8');
+      const onChunk = makeLineReader();
+      sock.on('data', onChunk);
+      sock.on('error', () => {});
+    });
+    controlServer.on('error', () => {});
+    controlServer.listen(0, '127.0.0.1', () => {
+      emitJson({ type: 'control-port', port: controlServer.address().port });
     });
     await previewReplay({
       replayPath: opts.input,
@@ -214,6 +238,7 @@ Options:
         }
       },
     });
+    controlServer.close();
     app.quit(0);
     return;
   }
