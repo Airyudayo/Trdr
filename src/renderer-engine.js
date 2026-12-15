@@ -639,9 +639,11 @@ async function renderReplay({
   if (typeof videoOverrides.shakiness === 'number' && Number.isFinite(videoOverrides.shakiness)) {
     videoOverrides.shakiness = Math.max(0, Math.min(1.1, videoOverrides.shakiness));
   }
-  if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
-  // Slider = TETR.IO's own Background setting
-  else if (Number.isFinite(Number(bgOpacity))) videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
+  // Slider = TETR.IO's own Background setting (0% also needs background = 0, nobg alone keeps the image)
+  if (Number.isFinite(Number(bgOpacity))) {
+    videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
+    videoOverrides.nobg = Number(bgOpacity) === 0;
+  }
   if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
     videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
   }
@@ -903,10 +905,10 @@ function buildVideoOverrides({ engineSettings = null, bgOpacity = 100, boardOpac
   if (typeof videoOverrides.shakiness === 'number' && Number.isFinite(videoOverrides.shakiness)) {
     videoOverrides.shakiness = Math.max(0, Math.min(1.1, videoOverrides.shakiness));
   }
-  if (Number(bgOpacity) === 0) videoOverrides.nobg = true;
-  else if (Number.isFinite(Number(bgOpacity))) {
-    videoOverrides.nobg = false;
+  // Slider = TETR.IO's own Background setting (0% also needs background = 0, nobg alone keeps the image)
+  if (Number.isFinite(Number(bgOpacity))) {
     videoOverrides.background = Math.max(0, Math.min(1, Number(bgOpacity) / 100));
+    videoOverrides.nobg = Number(bgOpacity) === 0;
   }
   if (typeof boardOpacity === 'number' && !Number.isNaN(boardOpacity)) {
     videoOverrides.boardopacity = Math.max(0, Math.min(1, boardOpacity / 100));
