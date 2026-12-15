@@ -467,6 +467,7 @@ window.__runReplayExport = async function ({
   const maxFramesPerRound = Math.ceil(maxSeconds * fps);
   const roundRanges = [];
   let restoreInterRoundBgm = null;
+  let finalFlashOffset = null; // last round: final score already shown before the winner screen
   const wallStart = window.__timeline.wallNow();
 
   let encodedCount = 0;
@@ -518,6 +519,7 @@ window.__runReplayExport = async function ({
     document.getElementById('replaytools_button_nextround')?.classList.toggle('active', autoNext);
     let nextCountdownSet = false;
     let roundEndFrame = -1;
+    let koFrame = -1;
     const boardsStillShowing = () => {
       const stage = native.app?.stage;
       if (!stage) return false;
@@ -696,6 +698,7 @@ window.__runReplayExport = async function ({
       }
 
       if (rt && !rt.classList.contains('disabled')) rtWasEnabled = true;
+      if (koFrame < 0 && rtWasEnabled && rt?.classList.contains('disabled')) koFrame = i;
       if (autoNext && rtWasEnabled && rt?.classList.contains('disabled') && !nextCountdownSet) {
         // round ended: hand the next round its countdown setting
         window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
@@ -780,12 +783,24 @@ window.__runReplayExport = async function ({
         const prevScores = roundNum >= 2 ? scoreboard.perRound?.[roundNum - 2] : null;
         const scores = scoreboard.perRound?.[roundNum - 1] || { s1: 0, s2: 0 };
         const scoredSide = prevScores ? (scores.s1 > prevScores.s1 ? 1 : scores.s2 > prevScores.s2 ? 2 : 0) : 0;
-        drawMatchScoreboard({
-          s1: scores.s1,
-          s2: scores.s2,
-          flashSide: scoredSide,
-          flashElapsedSec: i / fps,
-        });
+        // Last round: show the final score 1 s after the KO, like a normal round change
+        const sinceKo = koFrame >= 0 ? (i - koFrame) / fps : -1;
+        if (shouldShowWinnerScreen && scoreboard.final && sinceKo >= 1) {
+          finalFlashOffset = sinceKo - 1 + 1 / fps;
+          drawMatchScoreboard({
+            s1: scoreboard.final.s1,
+            s2: scoreboard.final.s2,
+            flashSide: scoreboard.final.winnerSide,
+            flashElapsedSec: sinceKo - 1,
+          });
+        } else {
+          drawMatchScoreboard({
+            s1: scores.s1,
+            s2: scores.s2,
+            flashSide: scoredSide,
+            flashElapsedSec: i / fps,
+          });
+        }
       }
 
       if (showHeader) {
@@ -1100,7 +1115,7 @@ window.__runReplayExport = async function ({
             s1: scoreboard.final.s1,
             s2: scoreboard.final.s2,
             flashSide: scoreboard.final.winnerSide,
-            flashElapsedSec: tSec,
+            flashElapsedSec: (finalFlashOffset ?? 0) + tSec,
             offsetY: -100 * scale * slideU,
             alpha: 1 - slideU,
           });
