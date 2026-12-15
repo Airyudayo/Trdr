@@ -231,88 +231,88 @@
       const bgmVol = Math.max(0, Number.isFinite(bgmVolume) ? bgmVolume : 1);
       let left, right;
       if (bgmVol > 0) {
-      const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
-      const nodes = new Map([[0, offline.destination]]);
-      const stoppedNodes = new Set();
-      const lastStopTime = new Map();
-      for (const op of window.__offlineBgmOps) {
-        if (op.type === 'stop') lastStopTime.set(op.id, mt(op.when));
-      }
+        const offline = new OfflineAudioContext(2, totalSamples, sampleRate);
+        const nodes = new Map([[0, offline.destination]]);
+        const stoppedNodes = new Set();
+        const lastStopTime = new Map();
+        for (const op of window.__offlineBgmOps) {
+          if (op.type === 'stop') lastStopTime.set(op.id, mt(op.when));
+        }
 
-      for (const op of window.__offlineBgmOps) {
-        if (op.type === 'createGain') {
-          const g = offline.createGain();
-          g.gain.value = op.value;
-          nodes.set(op.id, g);
-        } else if (op.type === 'createBiquadFilter') {
-          const f = offline.createBiquadFilter();
-          f.type = op.filterType || 'lowpass';
-          if (op.frequency) f.frequency.value = op.frequency;
-          if (op.q) f.Q.value = op.q;
-          nodes.set(op.id, f);
-        } else if (op.type === 'nodeParam') {
-          const n = nodes.get(op.id);
-          if (n && n[op.paramName] && typeof n[op.paramName][op.method] === 'function') {
-            try {
-              n[op.paramName][op.method](...mapArgs(op.method, op.args));
-            } catch {}
-          }
-        } else if (op.type === 'setBuffer') {
-          let src = nodes.get(op.id);
-          if (!src) {
-            src = offline.createBufferSource();
-            nodes.set(op.id, src);
-          }
-          src.buffer = op.buffer;
-        } else if (op.type === 'setProp') {
-          const n = nodes.get(op.id);
-          if (n) n[op.prop] = op.value;
-        } else if (op.type === 'connect') {
-          const from = nodes.get(op.from);
-          const to = nodes.get(op.to);
-          if (from && to) {
-            try {
-              from.connect(to);
-            } catch {}
-          }
-        } else if (op.type === 'setGainValue') {
-          const g = nodes.get(op.id);
-          if (g) {
-            try {
-              g.gain.setValueAtTime(op.value, mt(op.time || 0));
-            } catch {}
-          }
-        } else if (op.type === 'param') {
-          const g = nodes.get(op.id);
-          if (g && typeof g.gain[op.method] === 'function') {
-            try {
-              g.gain[op.method](...mapArgs(op.method, op.args));
-            } catch {}
-          }
-        } else if (op.type === 'start') {
-          if (op.preFreeze) continue;
-          const src = nodes.get(op.id);
-          if (src && src.buffer) {
-            try {
-              if (op.duration !== undefined) src.start(mt(op.when), op.offset, op.duration);
-              else src.start(mt(op.when), op.offset);
-            } catch {}
-          }
-        } else if (op.type === 'stop') {
-          if (stoppedNodes.has(op.id)) continue;
-          const src = nodes.get(op.id);
-          if (src) {
-            try {
-              src.stop(lastStopTime.has(op.id) ? lastStopTime.get(op.id) : mt(op.when));
-              stoppedNodes.add(op.id);
-            } catch {}
+        for (const op of window.__offlineBgmOps) {
+          if (op.type === 'createGain') {
+            const g = offline.createGain();
+            g.gain.value = op.value;
+            nodes.set(op.id, g);
+          } else if (op.type === 'createBiquadFilter') {
+            const f = offline.createBiquadFilter();
+            f.type = op.filterType || 'lowpass';
+            if (op.frequency) f.frequency.value = op.frequency;
+            if (op.q) f.Q.value = op.q;
+            nodes.set(op.id, f);
+          } else if (op.type === 'nodeParam') {
+            const n = nodes.get(op.id);
+            if (n && n[op.paramName] && typeof n[op.paramName][op.method] === 'function') {
+              try {
+                n[op.paramName][op.method](...mapArgs(op.method, op.args));
+              } catch {}
+            }
+          } else if (op.type === 'setBuffer') {
+            let src = nodes.get(op.id);
+            if (!src) {
+              src = offline.createBufferSource();
+              nodes.set(op.id, src);
+            }
+            src.buffer = op.buffer;
+          } else if (op.type === 'setProp') {
+            const n = nodes.get(op.id);
+            if (n) n[op.prop] = op.value;
+          } else if (op.type === 'connect') {
+            const from = nodes.get(op.from);
+            const to = nodes.get(op.to);
+            if (from && to) {
+              try {
+                from.connect(to);
+              } catch {}
+            }
+          } else if (op.type === 'setGainValue') {
+            const g = nodes.get(op.id);
+            if (g) {
+              try {
+                g.gain.setValueAtTime(op.value, mt(op.time || 0));
+              } catch {}
+            }
+          } else if (op.type === 'param') {
+            const g = nodes.get(op.id);
+            if (g && typeof g.gain[op.method] === 'function') {
+              try {
+                g.gain[op.method](...mapArgs(op.method, op.args));
+              } catch {}
+            }
+          } else if (op.type === 'start') {
+            if (op.preFreeze) continue;
+            const src = nodes.get(op.id);
+            if (src && src.buffer) {
+              try {
+                if (op.duration !== undefined) src.start(mt(op.when), op.offset, op.duration);
+                else src.start(mt(op.when), op.offset);
+              } catch {}
+            }
+          } else if (op.type === 'stop') {
+            if (stoppedNodes.has(op.id)) continue;
+            const src = nodes.get(op.id);
+            if (src) {
+              try {
+                src.stop(lastStopTime.has(op.id) ? lastStopTime.get(op.id) : mt(op.when));
+                stoppedNodes.add(op.id);
+              } catch {}
+            }
           }
         }
-      }
 
-      const rendered = await offline.startRendering();
-      left = rendered.getChannelData(0);
-      right = rendered.getChannelData(1);
+        const rendered = await offline.startRendering();
+        left = rendered.getChannelData(0);
+        right = rendered.getChannelData(1);
       } else {
         // No BGM in this pass: skip rendering the music graph
         left = new Float32Array(totalSamples);
