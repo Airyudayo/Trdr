@@ -190,7 +190,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   // 11. Optional 3-2-1 countdown before GO! in replay mode (GO! always plays)
   replaceOne(
     /this\.PlayZoomInto\(\),e\.countdown\)\)\{const t=e\.stride\?e\.mission\?500:0:e\.precountdown;/,
-    'this.PlayZoomInto(),((e.countdown&&!window.__disableReplayCountdown)||window.__enableReplayCountdown))){const t=e.stride?(e.mission?500:0):(window.__enableReplayCountdown?400:(window.__disableReplayCountdown?0:e.precountdown));',
+    'this.PlayZoomInto(),((e.countdown&&!window.__disableReplayCountdown)||window.__enableReplayCountdown))){const t=e.stride?(e.mission?500:0):(window.__enableReplayCountdown?(window.__trdrPrecountdown||400):(window.__disableReplayCountdown?0:e.precountdown));',
     'countdown_enable'
   );
   replaceOne(

@@ -34,6 +34,7 @@ window.__runReplayExport = async function ({
   // sounds left out of the render (by name); 'boardappear' after a Round Score Screen
   window.__trdrMuteSfx = new Set();
   window.__trdrMuteWindow = null;
+  window.__trdrPrecountdown = 0; // ms between the boards appearing and "3" (0 = Trdr's usual 400 ms)
   window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
   const bridge = window.__rendererBridge;
   // Engine preview: the page stays loaded between clips, so later clips skip the setup
@@ -1288,6 +1289,8 @@ window.__runReplayExport = async function ({
         // the next round's boards come in without TETR.IO's board-appear whoosh
         window.__trdrMuteSfx.add('boardappear');
         // and nothing but the countdown while the next round's boards come in (it starts 5.05 s from now)
+        // after a score screen the boards settle for a moment before the countdown, like a live match
+        window.__trdrPrecountdown = 1000;
         window.__trdrMuteWindow = [window.__timeline.seconds + 4.9, window.__timeline.seconds + 6.6];
         skipRoundFlash = true;
       }
