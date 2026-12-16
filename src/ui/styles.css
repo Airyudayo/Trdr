@@ -302,3 +302,5 @@ input[type="range"] { width: 100%; }
 .range-step:hover { background: rgba(255, 255, 255, 0.08); }
 .error-toast { position: fixed; right: 16px; bottom: 16px; max-width: calc(100vw - 32px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 10px 14px; border-radius: 8px; background: #3b1d1f; border: 1px solid #a33a3f; color: #fff; font-size: 13px; z-index: 1000; cursor: pointer; opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity 0.2s, transform 0.2s; }
 .error-toast.is-visible { opacity: 1; transform: none; pointer-events: auto; }
+/* Customize tab toggles: two per row */
+.checks.checks-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
