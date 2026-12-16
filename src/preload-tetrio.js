@@ -23,5 +23,10 @@ window.__rendererBridge = {
   beginRound: (info) => ipcRenderer.invoke('render:begin-round', info),
   finishRound: (info) => ipcRenderer.invoke('render:finish-round', info),
   notifyEncoderMode: (mode) => ipcRenderer.send('render:encoder-mode', mode),
+  // Custom BGM: the page can't read local files itself
+  readFile: async (p) => {
+    const b = await fs.promises.readFile(p);
+    return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  },
 };
 

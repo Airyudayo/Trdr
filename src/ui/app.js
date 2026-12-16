@@ -198,6 +198,7 @@ function switchTab(btn) {
   });
   nextPanel.classList.remove('leaving');
   nextPanel.classList.add('active');
+  onClipTabChange(btn.dataset.tab);
   nextPanel.scrollTop = 0;
 
   if (reduceMotionQuery.matches) {
@@ -321,6 +322,39 @@ const roundsNoneBtn = document.getElementById('roundsNoneBtn');
 const roundsChecklist = document.getElementById('roundsChecklist');
 const countdownCheck = document.getElementById('countdownCheck');
 const countdownLabel = document.getElementById('countdownLabel');
+const roundScoreCheck = document.getElementById('roundScoreCheck');
+const roundScoreLabel = document.getElementById('roundScoreLabel');
+const winByInput = document.getElementById('winByInput');
+// Win By: 1 .. (winner's wins - loser's wins), per replay
+function clampWinBy() {
+  if (!winByInput) return 1;
+  const max = Math.max(1, Number(winByInput.max) || 1);
+  const v = Math.max(1, Math.min(max, Math.round(Number(winByInput.value) || 1)));
+  winByInput.value = String(v);
+  return v;
+}
+winByInput?.addEventListener('change', clampWinBy);
+let countdownLockedByMode = false; // Quick Play: no countdown
+let countdownBeforeRoundScore = null; // user's own Countdown choice, restored when Round Score Screen goes off
+
+// Round Score Screen needs the countdown (the next round starts with it, like in TETR.IO)
+function syncRoundScoreCountdown() {
+  if (!roundScoreCheck) return;
+  if (roundScoreCheck.checked && !roundScoreCheck.disabled) {
+    if (countdownBeforeRoundScore === null) countdownBeforeRoundScore = countdownCheck.checked;
+    countdownCheck.checked = true;
+    countdownCheck.disabled = true;
+    countdownLabel.title = 'Always on with Round Score Screen.';
+  } else {
+    if (countdownBeforeRoundScore !== null && !countdownLockedByMode) countdownCheck.checked = countdownBeforeRoundScore;
+    countdownBeforeRoundScore = null;
+    if (!countdownLockedByMode) {
+      countdownCheck.disabled = false;
+      countdownLabel.title = '';
+    }
+  }
+}
+roundScoreCheck?.addEventListener('change', syncRoundScoreCountdown);
 const profileCheck = document.getElementById('profileCheck');
 const scoreboardCheck = document.getElementById('scoreboardCheck');
 const scoreboardLabel = document.getElementById('scoreboardLabel');
@@ -399,6 +433,8 @@ const colorShadowCheck = document.getElementById('colorShadowCheck');
 const kosCheck = document.getElementById('kosCheck');
 const sirenCheck = document.getElementById('sirenCheck');
 const bigB2bCheck = document.getElementById('bigB2bCheck');
+const customBgInput = document.getElementById('customBgInput');
+const customBgmInput = document.getElementById('customBgmInput');
 const fireCheck = document.getElementById('fireCheck');
 const spinCheck = document.getElementById('spinCheck');
 const resetEngineBtn = document.getElementById('resetEngineBtn');
@@ -440,6 +476,8 @@ const engineValueControls = [
   ['masterVolume', masterVolumeRange],
   ['stereo', stereoRange],
   ['actionText', actionTextSelect],
+  ['customBg', customBgInput],
+  ['customBgm', customBgmInput],
 ];
 const engineCheckControls = [
   ['colorShadow', colorShadowCheck],
@@ -523,6 +561,59 @@ for (const [, el] of [
 
 loadEngineConfig();
 
+// Render tab & toggles that apply to every replay: remembered between app launches.
+// Saved only on the user's own changes; per-replay locks (Quick Play, singleplayer) don't overwrite them.
+const RENDER_STORAGE_KEY = 'renderConfig';
+const renderValueControls = [
+  ['resolution', resSelect],
+  ['fps', fpsSelect],
+  ['encoder', encoderSelect],
+  ['appearance', appearanceInput],
+];
+const renderCheckControls = [
+  ['countdown', countdownCheck],
+  ['roundScreen', roundScoreCheck],
+  ['profile', profileCheck],
+  ['winnerScreen', winnerScreenCheck],
+  ['resultScreen', resultScreenCheck],
+  ['splitRounds', splitRoundsCheck],
+  ['scoreboard', scoreboardCheck],
+  ['header', headerCheck],
+];
+let renderPrefs = {};
+try {
+  renderPrefs = JSON.parse(localStorage.getItem(RENDER_STORAGE_KEY) || '{}') || {};
+} catch {
+  renderPrefs = {};
+}
+function renderPref(key, fallback) {
+  return typeof renderPrefs[key] === typeof fallback ? renderPrefs[key] : fallback;
+}
+function saveRenderPref(key, value) {
+  renderPrefs[key] = value;
+  try {
+    localStorage.setItem(RENDER_STORAGE_KEY, JSON.stringify(renderPrefs));
+  } catch {}
+}
+for (const [key, el] of renderValueControls) {
+  if (!el) continue;
+  const v = renderPrefs[key];
+  if (typeof v === 'string' && (el.tagName !== 'SELECT' || [...el.options].some((o) => o.value === v))) el.value = v;
+  el.addEventListener('change', () => saveRenderPref(key, el.value));
+}
+for (const [key, el] of renderCheckControls) {
+  if (!el) continue;
+  if (typeof renderPrefs[key] === 'boolean') el.checked = renderPrefs[key];
+  el.addEventListener('change', () => {
+    if (!el.disabled) saveRenderPref(key, el.checked);
+  });
+}
+// Round Score Screen locks Countdown on; keep the user's own Countdown choice underneath
+if (roundScoreCheck?.checked) {
+  countdownCheck.checked = renderPref('countdown', false);
+  syncRoundScoreCountdown();
+}
+
 resetEngineBtn.addEventListener('click', () => {
   graphicsSelect.value = 'high';
   bgOpacityRange.value = qpBgActive ? '100' : '85';
@@ -548,6 +639,8 @@ resetEngineBtn.addEventListener('click', () => {
   spinCheck.checked = true;
   sirenCheck.checked = true;
   bigB2bCheck.checked = false;
+  customBgInput.value = '';
+  customBgmInput.value = '';
   for (const [input, label] of rangeBindings) {
     label.textContent = `${input.value}%`;
   }
@@ -735,6 +828,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     const modeLower = String(info.mode || '').toLowerCase();
     const isQp2 = modeLower === 'zenith' || modeLower === 'zenithex';
     applyQpBackgroundDefault(isQp2);
+    countdownLockedByMode = isQp2;
     if (isQp2) {
       countdownCheck.checked = false;
       countdownCheck.disabled = true;
@@ -742,6 +836,21 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     } else {
       countdownCheck.disabled = false;
       countdownLabel.title = '';
+    }
+    if (winByInput) {
+      const maxWb = info.singleplayer ? 1 : Math.max(1, Number(info.maxWinBy) || 1);
+      winByInput.max = String(maxWb);
+      winByInput.value = '1';
+      winByInput.disabled = Boolean(info.singleplayer) || maxWb <= 1;
+    }
+    if (roundScoreCheck) {
+      // between-round screen: multiplayer replays only
+      roundScoreCheck.disabled = Boolean(info.singleplayer);
+      if (roundScoreCheck.disabled) roundScoreCheck.checked = false;
+      roundScoreLabel.title = info.singleplayer
+        ? 'Round Score Screen is only available for multiplayer (.ttrm) replays.'
+        : "TETR.IO's big score screen between rounds";
+      syncRoundScoreCountdown();
     }
     if (winnerScreenCheck) {
       if (isQp2 || info.singleplayer) {
@@ -753,7 +862,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
             : 'Winner Screen is only available for multiplayer (.ttrm) replays.';
         }
       } else {
-        if (winnerScreenCheck.disabled) winnerScreenCheck.checked = true;
+        if (winnerScreenCheck.disabled) winnerScreenCheck.checked = renderPref('winnerScreen', true);
         winnerScreenCheck.disabled = false;
         if (winnerScreenLabel) winnerScreenLabel.title = '';
       }
@@ -763,7 +872,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
       scoreboardCheck.disabled = true;
       scoreboardLabel.title = 'Scoreboard cannot be enabled for singleplayer (.ttr) replays.';
     } else {
-      if (scoreboardCheck.disabled) scoreboardCheck.checked = true;
+      if (scoreboardCheck.disabled) scoreboardCheck.checked = renderPref('scoreboard', true);
       scoreboardCheck.disabled = false;
       scoreboardLabel.title = '';
     }
@@ -1430,6 +1539,9 @@ function buildJobOptions() {
     spin: spinCheck.checked,
     siren: sirenCheck.checked,
     bigb2b: bigB2bCheck.checked,
+    // file paths, read by the engine (background: not used in Quick Play)
+    custombg: customBgInput.value.trim(),
+    custombgm: customBgmInput.value.trim(),
   };
   return {
     replayPath: selectedReplayPath,
@@ -1456,6 +1568,8 @@ function buildJobOptions() {
     showResultScreen: resultScreenCheck ? resultScreenCheck.checked : true,
     showHeader: headerCheck.checked,
     splitRounds: splitRoundsCheck.checked,
+    roundScreen: Boolean(roundScoreCheck?.checked && !roundScoreCheck.disabled),
+    winBy: clampWinBy(),
   };
 }
 
@@ -1700,12 +1814,33 @@ async function showClip(url) {
     const where = clipState.info?.singleplayer ? '' : `Round ${clipState.round} · `;
     info.textContent = `${where}${clipState.startSec.toFixed(1)}s → ${(clipState.startSec + CLIP_DUR_SEC).toFixed(1)}s · 720p · 30 FPS · press play to watch again`;
   }
+  // only play when the Customize tab is open; otherwise wait until the user comes back to it
+  if (document.querySelector('.tab-btn.active')?.dataset.tab === 'engine') playClipVideo();
+  else clipState.pendingPlay = true;
+  updateClipUi();
+}
+
+function playClipVideo() {
+  const video = clipEl('clipVideo');
+  if (!video || !clipState.hasVideo) return;
+  clipState.pendingPlay = false;
   video.play().catch(() => {
     // autoplay with sound blocked: start muted, the user can unmute
     video.muted = true;
     video.play().catch(() => {});
   });
-  updateClipUi();
+}
+
+// Preview sound only on the Customize tab: pause when leaving it, play a finished-but-unseen clip on return
+function onClipTabChange(tab) {
+  const video = clipEl('clipVideo');
+  if (!video) return;
+  if (tab === 'engine') {
+    if (clipState.pendingPlay) playClipVideo();
+  } else if (!video.paused) {
+    video.pause();
+  }
+  syncClipPlayBtn();
 }
 
 function handleClipProgress(data) {
@@ -1851,12 +1986,34 @@ pickAppearanceBtn.addEventListener('click', async () => {
   const file = await window.api.pickAppearance();
   if (file) {
     appearanceInput.value = file;
+    saveRenderPref('appearance', file);
     scheduleClip();
   }
 });
 
+// Custom background image & BGM (Customize tab)
+for (const [kind, input] of [['background', customBgInput], ['bgm', customBgmInput]]) {
+  const cap = kind === 'bgm' ? 'Bgm' : 'Bg';
+  document.getElementById(`pickCustom${cap}Btn`)?.addEventListener('click', async () => {
+    const file = await window.api.pickMedia(kind);
+    if (!file) return;
+    input.value = file;
+    input.title = file;
+    saveEngineConfig();
+    scheduleClip();
+  });
+  document.getElementById(`clearCustom${cap}Btn`)?.addEventListener('click', () => {
+    if (!input.value) return;
+    input.value = '';
+    input.title = '';
+    saveEngineConfig();
+    scheduleClip();
+  });
+}
+
 clearAppearanceBtn.addEventListener('click', () => {
   appearanceInput.value = '';
+  saveRenderPref('appearance', '');
   scheduleClip();
 });
 

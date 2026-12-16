@@ -259,7 +259,7 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
 /**
  * Installs an offline-only HTTPS protocol handler on an Electron session serving from cacheDir.
  */
-async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, graphicsPreset = null, videoOverrides = null } = {}) {
+async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, graphicsPreset = null, videoOverrides = null, customBackground = '' } = {}) {
   const manifest = await validatePreparedClient(cacheDir);
   const entries = new Map(Object.entries(manifest.entries));
   const byPath = new Map();
@@ -321,6 +321,17 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
     const url = new URL(request.url);
     if (!isAllowedTetrioUrl(request.url)) {
       return new Response('', { status: 403 });
+    }
+
+    // Custom background image (Customize tab): served in place of every regular TETR.IO background
+    // (/res/bg/<n>.jpg; Quick Play's tower backgrounds live in /res/bg/zenith/ and are left alone)
+    if (customBackground && request.method === 'GET' && /^\/res\/bg\/\d+\.jpg$/i.test(url.pathname)) {
+      try {
+        const body = await fs.readFile(customBackground);
+        const ext = path.extname(customBackground).toLowerCase();
+        const type = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+        return new Response(body, { status: 200, headers: { 'content-type': type, 'access-control-allow-origin': '*' } });
+      } catch {}
     }
 
     // Custom .tpse asset override

@@ -18,6 +18,8 @@ pub struct ReplayInfo {
     pub round_frames: Vec<u64>,
     /// Season 1 rules: B2B chaining without surge (charging)
     pub season1: bool,
+    /// Highest possible Win By (winner's wins - loser's wins), at least 1
+    pub max_win_by: u32,
 }
 
 pub fn get_cache_dir() -> PathBuf {
@@ -215,7 +217,24 @@ pub fn inspect_replay(path: &Path) -> Result<ReplayInfo, String> {
         estimated_seconds,
         round_frames,
         season1: !singleplayer && is_season1(&v),
+        max_win_by: if singleplayer { 1 } else { max_win_by(&v) },
     })
+}
+
+fn max_win_by(v: &Value) -> u32 {
+    let lb = v
+        .get("replay")
+        .and_then(|r| r.get("leaderboard"))
+        .or_else(|| v.get("leaderboard"))
+        .and_then(|l| l.as_array());
+    let mut wins: Vec<u64> = lb
+        .map(|a| a.iter().map(|p| p.get("wins").and_then(|w| w.as_u64()).unwrap_or(0)).collect())
+        .unwrap_or_default();
+    if wins.len() < 2 {
+        return 1;
+    }
+    wins.sort_unstable_by(|a, b| b.cmp(a));
+    (wins[0].saturating_sub(wins[1]) as u32).max(1)
 }
 
 /// First game options object in the replay (has b2bchaining) -> chaining on, charging off

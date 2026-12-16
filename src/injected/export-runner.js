@@ -24,9 +24,16 @@ window.__runReplayExport = async function ({
   showProfile = true,
   encoder = 'auto',
   crf = 18,
+  roundScreen = false, // TETR.IO's big score screen between rounds
   clip = null, // { startSec, durSec }: only encode this part of the round (Engine preview)
 }) {
   window.__disableReplayCountdown = Boolean(isZenith);
+  // Round Score Screen: the replay waits until the score screen is over (1.75 s + 5 s after the KO) before
+  // the next round, so the KO / winner-board animation plays out underneath it like in a live match
+  window.__trdrNextRoundDelay = roundScreen && !clip ? 6800 : 0;
+  // sounds left out of the render (by name); 'boardappear' after a Round Score Screen
+  window.__trdrMuteSfx = new Set();
+  window.__trdrMuteWindow = null;
   window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
   const bridge = window.__rendererBridge;
   // Engine preview: the page stays loaded between clips, so later clips skip the setup
@@ -557,14 +564,400 @@ window.__runReplayExport = async function ({
     ctx.restore();
   };
 
+  // Round Score Screen: TETR.IO's #scoreslide (big score between rounds), drawn from its CSS
+  const ssClamp = (v) => Math.max(0, Math.min(1, v));
+  const ssEaseOut = (u) => 1 - (1 - u) * (1 - u);
+  const ssPing = (tp, dur, base, peak, peakAt) => {
+    const p = tp / dur;
+    if (p >= 1) return base;
+    if (p < peakAt) return base + (peak - base) * ssEaseOut(p / peakAt);
+    return peak - (peak - base) * ssEaseOut((p - peakAt) / (1 - peakAt));
+  };
+  let ssLayer = null;
+  // CSS cubic-bezier timing (x -> y)
+  const ssBezier = (x1, y1, x2, y2) => (x) => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    const cx = (t) => 3 * x1 * t * (1 - t) * (1 - t) + 3 * x2 * t * t * (1 - t) + t * t * t;
+    const cy = (t) => 3 * y1 * t * (1 - t) * (1 - t) + 3 * y2 * t * t * (1 - t) + t * t * t;
+    let lo = 0;
+    let hi = 1;
+    for (let k = 0; k < 30; k++) {
+      const mid = (lo + hi) / 2;
+      if (cx(mid) < x) lo = mid;
+      else hi = mid;
+    }
+    return cy((lo + hi) / 2);
+  };
+  const ssBannerEase = ssBezier(0.57, 0, 0.99, 0.38);
+  // MATCH POINT / TIEBREAKER / DEUCE, same rules as TETR.IO (first-to & win by from the Render tab's Win By)
+  const ssBannerFor = (after) => {
+    const ft = Number(scoreboard?.ft) || Number(String(scoreboard?.title || '').match(/FT(\d+)/)?.[1]) || 0;
+    const wb = Math.max(1, Number(scoreboard?.winBy) || 1);
+    if (!ft) return null;
+    const a = after.s1;
+    const b = after.s2;
+    const e = Math.max(ft, Math.min(a, b) + wb);
+    const i = e - a;
+    const o = e - b;
+    if (i === 1 && o === 1) return { text: 'TIEBREAKER', kind: 3 };
+    if (i === 1) return { text: 'MATCH POINT', kind: 1 };
+    if (o === 1) return { text: 'MATCH POINT', kind: 2 };
+    if (wb === 2 && Math.max(a, b) >= ft - 1 && i === wb && o === wb) return { text: 'DEUCE', kind: 4 };
+    return null;
+  };
+  const drawScoreslideBanner = (L, t, banner) => {
+    const bt = t - 1.5;
+    if (!banner || bt < 0 || bt >= 3.5) return;
+    const W = width;
+    const H = height;
+    const p = bt / 3.5;
+    const seg = (a, b) => ssBannerEase((p - a) / (b - a));
+    let opacity = 1;
+    let sx = 1;
+    let sy = 1;
+    let dx = 0;
+    let dy = 0;
+    const flyOut = p >= 0.6 ? seg(0.6, 1) : 0;
+    if (banner.kind <= 2) {
+      if (p < 0.1) {
+        const u = seg(0, 0.1);
+        opacity = u;
+        sy = u;
+      }
+      dx = (banner.kind === 1 ? -1 : 1) * 2 * W * flyOut;
+    } else {
+      if (p < 0.1) {
+        const u = seg(0, 0.1);
+        opacity = u;
+        sx = sy = 2.5 - 1.5 * u;
+      }
+      dy = (banner.kind === 3 ? 1 : -1) * 0.3 * H * flyOut;
+    }
+    const fsz = 0.04 * H;
+    L.save();
+    L.font = `900 ${fsz}px ${REF_FONT}`;
+    const tw = L.measureText(banner.text).width;
+    const bw = tw + 2 * fsz;
+    const bh = fsz * 1.3;
+    const cx = W / 2 + dx;
+    const cy = 0.887 * H + dy;
+    L.globalAlpha = opacity;
+    L.translate(cx, cy);
+    L.scale(sx, sy);
+    const n = 0.66 * fsz;
+    L.beginPath();
+    L.moveTo(-bw / 2, 0);
+    L.lineTo(-bw / 2 + n, -bh / 2);
+    L.lineTo(bw / 2 - n, -bh / 2);
+    L.lineTo(bw / 2, 0);
+    L.lineTo(bw / 2 - n, bh / 2);
+    L.lineTo(-bw / 2 + n, bh / 2);
+    L.closePath();
+    L.fillStyle = ['#005aff', '#ff0000', '#ffa800', '#b69dea'][banner.kind - 1];
+    L.fill();
+    L.fillStyle = banner.kind <= 2 ? '#ffffff' : '#000000';
+    L.textAlign = 'center';
+    L.textBaseline = 'middle';
+    L.fillText(banner.text, 0, fsz * 0.08);
+    L.restore();
+  };
+  const drawScoreslide = (t, before, after, side) => {
+    const W = width;
+    const H = height;
+    const vw = W / 100;
+    const vh = H / 100;
+    const px = W / 1920;
+    let op;
+    let off;
+    let hdr;
+    if (t < 4) {
+      const tin = t - 0.02;
+      op = ssClamp(tin / 0.3);
+      off = 50 * vw * (1 - ssEaseOut(ssClamp(tin / 0.25)));
+      hdr = 1 - ssEaseOut(ssClamp(tin / 0.3));
+    } else {
+      const u = t - 4;
+      op = 1 - ssClamp(u / 0.3);
+      off = 50 * vw * ssEaseOut(ssClamp(u / 0.8));
+      hdr = ssEaseOut(ssClamp(u / 0.3));
+    }
+    if (op <= 0) return;
+    if (!ssLayer || ssLayer.width !== W || ssLayer.height !== H) {
+      ssLayer = document.createElement('canvas');
+      ssLayer.width = W;
+      ssLayer.height = H;
+    }
+    const L = ssLayer.getContext('2d');
+    L.clearRect(0, 0, W, H);
+    L.fillStyle = 'rgba(0, 0, 0, 0.867)';
+    L.fillRect(0, 0, W, H);
+    const pinged = t >= 1.5;
+    const tp = t - 1.5;
+    const fs = 20 * vw;
+    const top = 50 * vh - 10 * vw;
+    const pw = 50 * vw - 2 * px;
+    for (const s of [1, 2]) {
+      const [r, g, b] = s === 1 ? [0, 90, 255] : [255, 0, 0];
+      const col = (a) => `rgba(${r}, ${g}, ${b}, ${a})`;
+      const x0 = s === 1 ? -off : W / 2 + 2 * px + off;
+      const isPing = pinged && side === s;
+      // ::before (panel gradient)
+      L.save();
+      L.globalAlpha = isPing ? ssPing(tp, 2, 0.1, 1, 0.05) : 0.1;
+      const gr = s === 1 ? L.createLinearGradient(x0, 0, x0 + pw, 0) : L.createLinearGradient(x0 + pw, 0, x0, 0);
+      gr.addColorStop(0, col(0.1));
+      gr.addColorStop(Math.max(0, (pw - 2 * vw) / pw), col(0.3));
+      gr.addColorStop(1, col(1));
+      L.fillStyle = gr;
+      L.fillRect(x0, 0, pw, H);
+      L.restore();
+      // ::after (glow at the middle line)
+      L.save();
+      L.globalAlpha = isPing ? ssPing(tp, 2, 0.3, 1, 0.05) : 0.3;
+      const aw = pw - 40 * vw;
+      const ax = s === 1 ? x0 + 40 * vw : x0;
+      L.beginPath();
+      L.rect(ax, 0, aw, H);
+      L.clip();
+      L.translate(s === 1 ? ax + aw : ax, H / 2);
+      L.scale(aw, H / 2);
+      const rg = L.createRadialGradient(0, 0, 0, 0, 0, 1);
+      rg.addColorStop(0, col(1));
+      rg.addColorStop(1, col(0));
+      L.fillStyle = rg;
+      L.fillRect(-2, -2, 4, 4);
+      L.restore();
+      // border at the middle
+      L.fillStyle = col(1);
+      L.fillRect(s === 1 ? x0 + pw : x0 - 2 * px, 0, 2 * px, H);
+      // score
+      const val = String(pinged ? (s === 1 ? after.s1 : after.s2) : (s === 1 ? before.s1 : before.s2));
+      const tx = s === 1 ? x0 + pw - 4 * vw : x0 + 4 * vw;
+      L.save();
+      if (isPing) {
+        const sc = ssPing(tp, 1, 1, 1.3, 0.1);
+        const oy = top + 0.5 * fs;
+        L.translate(tx, oy);
+        L.scale(sc, sc);
+        L.translate(-tx, -oy);
+      }
+      L.font = `900 ${fs}px ${REF_FONT}`;
+      L.textAlign = s === 1 ? 'right' : 'left';
+      L.textBaseline = 'alphabetic';
+      const by = top + 0.85 * fs;
+      L.shadowColor = 'rgba(255, 255, 255, 0.667)';
+      L.shadowBlur = 32 * px;
+      L.fillStyle = '#aaaaaa';
+      L.fillText(val, tx, by + 0.3 * vw);
+      L.shadowColor = 'transparent';
+      L.shadowBlur = 0;
+      L.fillStyle = '#ffffff';
+      L.fillText(val, tx, by);
+      L.restore();
+      // name
+      L.save();
+      L.font = `900 ${3 * vw}px ${REF_FONT}`;
+      L.textAlign = s === 1 ? 'right' : 'left';
+      L.textBaseline = 'alphabetic';
+      L.shadowColor = '#ffffff';
+      L.shadowBlur = 16 * px;
+      L.fillStyle = '#ffffff';
+      const name = String((s === 1 ? scoreboard?.p1Name : scoreboard?.p2Name) || '').toUpperCase();
+      L.fillText(name, s === 1 ? x0 + pw - 4.75 * vw : x0 + 4.75 * vw, top + 1.208 * fs);
+      L.restore();
+    }
+    drawScoreslideBanner(L, t, ssBannerFor(after));
+    // header (mode + FT)
+    const title = String(scoreboard?.title || 'VERSUS');
+    const hfs = 2 * vw;
+    L.font = `900 ${hfs}px ${REF_FONT}`;
+    const bw = L.measureText(title).width + 4 * vw;
+    const bh = hfs * 1.15 + 0.8 * vw;
+    const hx = W / 2 - bw / 2;
+    const hy = -hdr * bh;
+    L.fillStyle = '#000000';
+    L.beginPath();
+    L.moveTo(hx, hy);
+    L.lineTo(hx + bw, hy);
+    L.lineTo(hx + bw - vw, hy + bh);
+    L.lineTo(hx + vw, hy + bh);
+    L.closePath();
+    L.fill();
+    L.fillStyle = '#aaaaaa';
+    L.textAlign = 'center';
+    L.textBaseline = 'alphabetic';
+    L.fillText(title, W / 2, hy + 0.6 * vw + hfs * 0.9);
+    ctx.save();
+    ctx.globalAlpha = op;
+    ctx.drawImage(ssLayer, 0, 0);
+    ctx.restore();
+  };
+  // TETR.IO's "scoreslide_ultra" smoke (Ultra graphics only): fire particles streaming from the middle line
+  // towards the scorer's side. Same settings as TETR.IO's particle spawner, stepped at 60 Hz.
+  const ssSmoke = { img: null, tinted: new Map() };
+  const loadSmokeTexture = async () => {
+    if (ssSmoke.img) return ssSmoke.img;
+    try {
+      const img = new Image();
+      img.src = '/res/particles/fire.png';
+      await img.decode();
+      ssSmoke.img = img;
+    } catch {}
+    return ssSmoke.img;
+  };
+  const smokeTint = (rgb) => {
+    const key = rgb.join(',');
+    if (ssSmoke.tinted.has(key)) return ssSmoke.tinted.get(key);
+    const img = ssSmoke.img;
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const g = c.getContext('2d');
+    g.drawImage(img, 0, 0);
+    g.globalCompositeOperation = 'multiply';
+    g.fillStyle = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+    g.fillRect(0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'destination-in';
+    g.drawImage(img, 0, 0);
+    ssSmoke.tinted.set(key, c);
+    return c;
+  };
+  const createSmoke = (right) => {
+    const particles = Math.max(0.1, Number(native.settings?.video?.particles) || 0.6);
+    const res = native.foreground?.renderer?.resolution || 1;
+    const uscale = (v) => (res * 1.8 * v) / Math.max(0.75, Math.min(2, particles + 0.4));
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    // tint [0x0000ff, 0x44ffff] (left) / [0xff0000, 0xff8800] (right): random per channel
+    const tintLo = right ? [255, 0, 0] : [0, 0, 255];
+    const tintHi = right ? [255, 136, 0] : [68, 255, 255];
+    const tints = Array.from({ length: 8 }, () => tintLo.map((lo, k) => Math.round(rnd(lo, tintHi[k]))));
+    const W = window.innerWidth || width;
+    const H = window.innerHeight || height;
+    const lineX = W / 2 + (right ? 100 : -100);
+    const perFrame = (100 * particles) / 60;
+    return { right, parts: [], spawnerLife: 0, W, H, lineX, perFrame, tints, rnd, uscale };
+  };
+  const stepSmoke = (sm) => {
+    const { rnd } = sm;
+    // spawner: 2.5 s, freq(100) per second
+    if (sm.spawnerLife < 2.5) {
+      sm.spawnerLife += 1 / 60;
+      const a = sm.perFrame;
+      const n = a < 1 ? (Math.random() <= a ? 1 : 0) : Math.ceil(a);
+      for (let s = 0; s < n; s++) {
+        const life = rnd(1.5, 3);
+        const steps = 60 * life;
+        const alpha = rnd(0.05, 0.1);
+        const speed = rnd(0, 1000);
+        const ff = rnd(5, 30);
+        const fa = rnd(-30, 30);
+        sm.parts.push({
+          x: sm.lineX,
+          y: Math.random() * sm.H,
+          t: 0,
+          life,
+          alpha,
+          alphaInc: -alpha / steps,
+          mult: 0,
+          multInc: 3 / steps,
+          speed,
+          speedInc: (rnd(0, 1800) - speed) / steps,
+          dir: sm.right ? rnd(45, 135) : rnd(225, 315),
+          ff,
+          ffInc: (rnd(2, 10) - ff) / steps,
+          fa,
+          faInc: (rnd(-30, 30) - fa) / steps,
+          scale: rnd(sm.uscale(1.2), sm.uscale(4.5)),
+          angle: rnd(0, 360),
+          angleSpeed: rnd(-200, 200),
+          tint: sm.tints[Math.floor(Math.random() * sm.tints.length)],
+        });
+      }
+    }
+    sm.parts = sm.parts.filter((p) => {
+      p.t += 1 / 60;
+      if (p.t >= p.life) return false;
+      p.alpha += p.alphaInc;
+      p.mult += p.multInc;
+      p.speed += p.speedInc;
+      const d = ((p.dir + Math.sin(p.t * p.ff) * p.fa) * Math.PI) / 180;
+      p.x += Math.sin(d) * (p.speed / 60);
+      p.y -= Math.cos(d) * (p.speed / 60);
+      p.ff += p.ffInc;
+      p.fa += p.faInc;
+      p.angle += p.angleSpeed / 60;
+      return true;
+    });
+  };
+  // alphaMul / dx: the smoke fades & slides away together with the score screen
+  const drawSmoke = (sm, alphaMul = 1, dx = 0) => {
+    if (!ssSmoke.img || !sm.parts.length || alphaMul <= 0) return;
+    const k = width / sm.W;
+    const tw = ssSmoke.img.naturalWidth;
+    const th = ssSmoke.img.naturalHeight;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of sm.parts) {
+      const a = p.alpha * Math.min(1, p.mult);
+      if (a <= 0.001) continue;
+      ctx.globalAlpha = Math.min(1, a) * alphaMul;
+      ctx.setTransform(1, 0, 0, 1, p.x * k + dx, p.y * k);
+      ctx.rotate((p.angle * Math.PI) / 180);
+      const sc = p.scale * k;
+      ctx.drawImage(smokeTint(p.tint), (-tw * sc) / 2, (-th * sc) / 2, tw * sc, th * sc);
+    }
+    ctx.restore();
+  };
+
+  // Score screen over the live game: set up when it appears, then drawn every frame (t = seconds since it appeared)
+  const startRoundScore = async (roundNum) => {
+    const before = scoreboard.perRound?.[roundNum - 1] || { s1: 0, s2: 0 };
+    const after = scoreboard.perRound?.[roundNum] || before;
+    const side = after.s1 > before.s1 ? 1 : after.s2 > before.s2 ? 2 : 0;
+    const useSmoke = side !== 0 && native.settings?.video?.graphics === 'ultra' && Boolean(await loadSmokeTexture());
+    const cues = [[0, 'scoreslide_in'], [1.5, 'showscore'], [4, 'scoreslide_out']];
+    // TIEBREAKER / DEUCE also ring the all-clear sound, like TETR.IO
+    if ((ssBannerFor(after)?.kind || 0) >= 3) cues.push([1.85, 'allclear']);
+    return { before, after, side, cues, cuesDone: new Set(), smoke: useSmoke ? createSmoke(side === 2) : null, smokeSteps: 0, startI: 0 };
+  };
+  const drawRoundScoreFrame = (rs, t) => {
+    rs.cues.forEach(([at, name], k) => {
+      if (t >= at && !rs.cuesDone.has(k)) {
+        rs.cuesDone.add(k);
+        try { native.audio?.SePlay?.(name); } catch {}
+      }
+    });
+    drawScoreslide(t, rs.before, rs.after, rs.side);
+    if (rs.smoke && t >= 1.5) {
+      // particles live on TETR.IO's foreground layer, above the score screen
+      const target = Math.floor((t - 1.5) * 60);
+      while (rs.smokeSteps < target) {
+        stepSmoke(rs.smoke);
+        rs.smokeSteps++;
+      }
+      // same fade & slide as the score screen's halves
+      let mul = 1;
+      let off = 0;
+      if (t >= 4) {
+        mul = 1 - ssClamp((t - 4) / 0.3);
+        off = 50 * (width / 100) * ssEaseOut(ssClamp((t - 4) / 0.8));
+      }
+      drawSmoke(rs.smoke, mul, rs.side === 1 ? -off : off);
+    }
+  };
+
   // 4. Simulation & Frame Capture Loop across all selected rounds
   const maxFramesPerRound = Math.ceil(maxSeconds * fps);
   const roundRanges = [];
+  let customBgmEndFrame = null; // video frame where the winner/result screens start (custom BGM stops there)
+  let customBgmStartFrame = null; // video frame of the first GO! (custom BGM starts there, like TETR.IO's music)
   let restoreInterRoundBgm = null;
   let finalFlashOffset = null; // last round: final score already shown before the winner screen
   const wallStart = window.__timeline.wallNow();
 
   let encodedCount = 0;
+  let skipRoundFlash = false; // the score bar already flashed before the Round Score Screen
   let totalSimFrames = 0;
   let finishedAll = true;
 
@@ -701,6 +1094,10 @@ window.__runReplayExport = async function ({
 
     const roundStartFrame = encodedCount;
     const audioStartSec = window.__timeline.seconds;
+    let roundScreenDone = false;
+    let roundScoreRun = null; // Round Score Screen playing over this round's ending
+    const skipFlashThisRound = skipRoundFlash;
+    skipRoundFlash = false;
     const isFinalRound = rIdx === targetRounds.length - 1 && (singleplayer || roundNum === roundCount);
     const shouldShowWinnerScreen = isFinalRound && !singleplayer && Boolean(scoreboard?.final) && Boolean(showWinnerScreen);
     const shouldShowResultScreen = isFinalRound && Boolean(showResultScreen);
@@ -797,8 +1194,18 @@ window.__runReplayExport = async function ({
         }
       }
 
-      if (rt && !rt.classList.contains('disabled')) rtWasEnabled = true;
-      if (koFrame < 0 && rtWasEnabled && rt?.classList.contains('disabled')) koFrame = i;
+      if (rt && !rt.classList.contains('disabled')) {
+        rtWasEnabled = true;
+        if (customBgmStartFrame === null) customBgmStartFrame = encodedCount;
+      }
+      if (koFrame < 0 && rtWasEnabled && rt?.classList.contains('disabled')) {
+        koFrame = i;
+        // last round: the music fades out on the KO (0.5 s), TETR.IO's BGM and custom BGM alike
+        if (isFinalRound && !clip && (shouldShowWinnerScreen || shouldShowResultScreen)) {
+          try { (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.5); } catch {}
+          customBgmEndFrame = encodedCount + Math.round(0.5 * fps);
+        }
+      }
       if (autoNext && rtWasEnabled && rt?.classList.contains('disabled') && !nextCountdownSet) {
         // round ended: hand the next round its countdown setting
         window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
@@ -870,6 +1277,21 @@ window.__runReplayExport = async function ({
         }
       }
 
+      // Round Score Screen: 1.75 s after the KO, drawn over the live game (the replay waits for it to finish)
+      if (
+        roundScreen && autoNext && !isFinalRound && !clip && !singleplayer && scoreboard &&
+        !roundScreenDone && koFrame >= 0 && (i - koFrame) / fps >= 1.75
+      ) {
+        roundScreenDone = true;
+        roundScoreRun = await startRoundScore(roundNum);
+        roundScoreRun.startI = i;
+        // the next round's boards come in without TETR.IO's board-appear whoosh
+        window.__trdrMuteSfx.add('boardappear');
+        // and nothing but the countdown while the next round's boards come in (it starts 5.05 s from now)
+        window.__trdrMuteWindow = [window.__timeline.seconds + 4.9, window.__timeline.seconds + 6.6];
+        skipRoundFlash = true;
+      }
+
       // Render Pixi stage to WebGL canvas synchronously (with clearBeforeRender = true)
       centerGameplayStage();
       native.app.renderer.clear();
@@ -928,11 +1350,15 @@ window.__runReplayExport = async function ({
             flashSide: scoreboard.final.winnerSide,
             flashElapsedSec: sinceKo - 1,
           });
+        } else if (roundScreen && autoNext && !isFinalRound && !clip && koFrame >= 0 && sinceKo >= 1.75) {
+          // Round Score Screen: the bar shows the new score as soon as the score screen appears (no flash)
+          const nx = scoreboard.perRound?.[roundNum] || scores;
+          drawMatchScoreboard({ s1: nx.s1, s2: nx.s2, flashSide: 0 });
         } else {
           drawMatchScoreboard({
             s1: scores.s1,
             s2: scores.s2,
-            flashSide: scoredSide,
+            flashSide: skipFlashThisRound ? 0 : scoredSide,
             flashElapsedSec: i / fps,
           });
         }
@@ -1006,6 +1432,11 @@ window.__runReplayExport = async function ({
         }
       }
 
+      if (roundScoreRun) {
+        const t = (i - roundScoreRun.startI) / fps;
+        if (t < 5) drawRoundScoreFrame(roundScoreRun, t);
+      }
+
       // Fade in at the start of the video (Round 1: 0s -> 0.45s)
       if (rIdx === 0) {
         const fadeSec = i / fps;
@@ -1053,6 +1484,7 @@ window.__runReplayExport = async function ({
       audioEndSec,
     });
     if (!roundFinished) finishedAll = false;
+    if (isFinalRound && (shouldShowWinnerScreen || shouldShowResultScreen) && customBgmEndFrame === null) customBgmEndFrame = encodedCount;
     if (shouldMuteInterRoundBgm) restoreInterRoundBgm = restoreResultBgm;
 
     // Play TETR.IO's built-in victory SFX + render TETR.IO's exact #victory CSS @keyframes animation
@@ -1593,9 +2025,9 @@ window.__runReplayExport = async function ({
         const bgAlpha = Math.min(1, tSec / 0.3);
 
         ctx.save();
-        // Subtle backdrop so TETR.IO's live Pixi background stays visible like in the reference video
+        // TETR.IO's menu backdrop (#menus: #000A, 67% black) dims the game background behind the results
         ctx.fillStyle = nativeResultImg
-          ? `rgba(0, 0, 0, ${(0.22 * bgAlpha).toFixed(3)})`
+          ? `rgba(0, 0, 0, ${(0.667 * bgAlpha).toFixed(3)})`
           : `rgba(6, 12, 8, ${(0.68 * bgAlpha).toFixed(3)})`;
         ctx.fillRect(0, 0, width, height);
 
@@ -1933,6 +2365,57 @@ window.__runReplayExport = async function ({
     await Promise.allSettled([...window.__offlineBgmJobs]);
   }
   bridge.sendProgress({ stage: 'Mixing BGM & SFX audio...', progress: 0.9 });
+
+  // Custom BGM (Customize > Audio): replaces TETR.IO's music during gameplay and loops through every round;
+  // the winner & result screens keep their own music
+  const CUSTOM_BGM_GAIN = 0.75;
+  const loadCustomBgm = async (sr) => {
+    const p = String(native.settings?.video?.custombgm || '').trim();
+    if (!p || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
+    const cached = window.__trdrCustomBgm;
+    if (cached && cached.path === p && cached.sr === sr) return cached.buffer;
+    try {
+      const bytes = await bridge.readFile(p);
+      const buffer = await new OfflineAudioContext(2, 1, sr).decodeAudioData(bytes);
+      window.__trdrCustomBgm = { path: p, sr, buffer };
+      return buffer;
+    } catch (e) {
+      console.warn('[trdr] custom BGM could not be loaded:', e);
+      bridge.sendProgress({ stage: 'Custom BGM could not be read, using TETR.IO music', progress: 0.9 });
+      return null;
+    }
+  };
+  // Writes the song into [0, endSample) of the arrays (replace = music-only arrays, else added onto the mix)
+  const mixCustomBgm = (left, right, total, buffer, songStartSec, endSample, sr, replace, beginSample = 0) => {
+    const c0 = buffer.getChannelData(0);
+    const c1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : c0;
+    const len = buffer.length;
+    if (!len) return;
+    const gain = bgmVolume * CUSTOM_BGM_GAIN;
+    const end = Math.min(total, endSample);
+    const fadeLen = Math.round(0.5 * sr);
+    let pos = Math.round(songStartSec * sr) % len;
+    // silent until the song starts (first GO!)
+    if (replace) {
+      for (let j = 0; j < Math.min(end, beginSample); j++) {
+        left[j] = 0;
+        right[j] = 0;
+      }
+    }
+    for (let j = Math.max(0, beginSample); j < end; j++) {
+      const g = j > end - fadeLen && end < total ? (gain * (end - j)) / fadeLen : gain;
+      const l = c0[pos] * g;
+      const r = c1[pos] * g;
+      if (replace) {
+        left[j] = l;
+        right[j] = r;
+      } else {
+        left[j] = Math.max(-1, Math.min(1, left[j] + l));
+        right[j] = Math.max(-1, Math.min(1, right[j] + r));
+      }
+      if (++pos >= len) pos = 0;
+    }
+  };
   const totalTimelineSec = Math.max(0.1, window.__timeline.seconds + 0.1);
   const audioCtx = window.__offlinePrimaryAudioCtx || native.audio?._context;
   let sampleRate = 48000;
@@ -1941,8 +2424,10 @@ window.__runReplayExport = async function ({
     // Clip: only mix the clip's own few seconds
     const rr = roundRanges[0];
     const durSec = (rr.endFrame - rr.startFrame) / fps;
-    const mix = await audioCtx.__renderOfflineMixWindow(rr.audioStartSec, durSec, { bgmVolume, sfxVolume });
+    const customBgm = await loadCustomBgm(audioCtx.sampleRate || 48000);
+    const mix = await audioCtx.__renderOfflineMixWindow(rr.audioStartSec, durSec, { bgmVolume: customBgm ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;
+    if (customBgm) mixCustomBgm(mix.left, mix.right, mix.totalSamples, customBgm, rr.audioStartSec, mix.totalSamples, sampleRate, false);
     const chunkSize = 262144;
     for (let offset = 0; offset < mix.totalSamples; offset += chunkSize) {
       const len = Math.min(chunkSize, mix.totalSamples - offset);
@@ -1955,7 +2440,8 @@ window.__runReplayExport = async function ({
     }
   } else if (audioCtx && typeof audioCtx.__renderOfflineMix === 'function') {
     // Mix the music on the video clock so it doesn't jump between rounds
-    const splitBgm = roundRanges.length > 1;
+    const customBgm = await loadCustomBgm(audioCtx.sampleRate || 48000);
+    const splitBgm = roundRanges.length > 1 || Boolean(customBgm);
     const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume: splitBgm ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;
     let bgmMix = null;
@@ -1978,6 +2464,11 @@ window.__runReplayExport = async function ({
       };
       const videoSec = segs[segs.length - 1].v1 + 0.1;
       bgmMix = await audioCtx.__renderOfflineMix(videoSec, { bgmVolume, sfxVolume: 0, mapBgmTime: toVideoTime });
+      if (customBgm) {
+        const endSample = customBgmEndFrame !== null ? Math.round((customBgmEndFrame / fps) * bgmMix.sampleRate) : bgmMix.totalSamples;
+        const beginSample = customBgmStartFrame !== null ? Math.round((customBgmStartFrame / fps) * bgmMix.sampleRate) : 0;
+        mixCustomBgm(bgmMix.left, bgmMix.right, bgmMix.totalSamples, customBgm, 0, endSample, bgmMix.sampleRate, true, beginSample);
+      }
     }
 
     const chunkSize = 262144;

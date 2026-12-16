@@ -159,10 +159,14 @@
               </div>
             </div>
 
-            <div class="checks two-col-checks">
+            <div class="checks two-col-checks checks-grid">
               <label id="countdownLabel" class="check">
                 <input id="countdownCheck" type="checkbox" />
                 <span>Countdown</span>
+              </label>
+              <label id="roundScoreLabel" class="check" title="TETR.IO's big score screen between rounds (multiplayer replays)">
+                <input id="roundScoreCheck" type="checkbox" />
+                <span>Round Score Screen</span>
               </label>
               <label class="check">
                 <input id="profileCheck" type="checkbox" checked />
@@ -178,8 +182,14 @@
               </label>
               <label class="check">
                 <input id="splitRoundsCheck" type="checkbox" />
-                <span>Split round clips</span>
+                <span>Split Round Clips</span>
               </label>
+            </div>
+
+            <div id="winByField" class="field win-by-field">
+              <label for="winByInput">Win By</label>
+              <input id="winByInput" type="number" min="1" max="1" step="1" value="1" disabled
+                title="The match's win-by setting (shown on the score screens). Replays don't store it." />
             </div>
           </section>
         </div>
@@ -326,6 +336,15 @@
                 <input id="flashwaveRange" type="range" min="0" max="200" value="100" />
               </div>
             </div>
+
+            <div class="field">
+              <label for="customBgInput">Custom Background</label>
+              <div class="input-row">
+                <input id="customBgInput" type="text" readonly placeholder="TETR.IO backgrounds" />
+                <button id="pickCustomBgBtn" type="button" class="btn btn-secondary">Browse</button>
+                <button id="clearCustomBgBtn" type="button" class="btn btn-secondary">Clear</button>
+              </div>
+            </div>
           </section>
 
           <section class="card">
@@ -348,6 +367,15 @@
               <div class="field">
                 <label for="sfxVolumeRange">SFX Volume: <strong id="sfxVolumeVal">100%</strong></label>
                 <input id="sfxVolumeRange" type="range" min="0" max="200" value="100" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="customBgmInput">Custom BGM</label>
+              <div class="input-row">
+                <input id="customBgmInput" type="text" readonly placeholder="TETR.IO music" />
+                <button id="pickCustomBgmBtn" type="button" class="btn btn-secondary">Browse</button>
+                <button id="clearCustomBgmBtn" type="button" class="btn btn-secondary">Clear</button>
               </div>
             </div>
           </section>

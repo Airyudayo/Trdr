@@ -534,16 +534,21 @@ async function renderReplay({
   showWinnerScreen = true,
   showResultScreen = true,
   splitRounds = false,
+  roundScreen = false,
+  winBy = 1,
   clip = null,
   swapSides = false,
   signal = null,
   onProgress = () => { },
 }) {
   const parsed = await readReplay(replayPath, { swapSides: Boolean(swapSides) });
+  if (!parsed.singleplayer) applyWinBy(parsed.scoreboard, winBy);
   const modeLower = String(parsed.mode || '').toLowerCase();
   const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
   const countdownAllowed = !isZenith;
-  const effectiveCountdown = countdownAllowed ? Boolean(countdown) : false;
+  const useRoundScreen = !clip && !parsed.singleplayer && Boolean(roundScreen);
+  // the next round starts with the countdown after the score screen, like in TETR.IO
+  const effectiveCountdown = countdownAllowed ? Boolean(countdown) || useRoundScreen : false;
   const effectiveFirstRoundCountdown = countdownAllowed ? Boolean(firstRoundCountdown) : false;
   const effectiveScoreboard = !parsed.singleplayer && Boolean(showScoreboard);
   const appearance = appearancePath ? await readAppearanceFile(appearancePath) : null;
@@ -652,7 +657,8 @@ async function renderReplay({
 
   const partition = `tetrio-render-${Date.now()}`;
   const ses = session.fromPartition(partition, { cache: false });
-  await installOfflineClientProtocol(ses, cacheDir, { appearance, graphicsPreset, videoOverrides });
+  const customBackground = isZenith ? '' : String(engineSettings?.custombg || '');
+  await installOfflineClientProtocol(ses, cacheDir, { appearance, graphicsPreset, videoOverrides, customBackground });
 
   const onProgressIpc = (_ev, data) => {
     onProgress(data);
@@ -774,6 +780,7 @@ async function renderReplay({
         countdown: effectiveCountdown,
         firstRoundCountdown: effectiveFirstRoundCountdown,
         showProfile: !clip && Boolean(showProfile),
+        roundScreen: useRoundScreen,
         encoder,
         crf,
         clip: clip ? { startSec: Math.max(0, Number(clip.startSec) || 0), durSec: Math.max(0.5, Number(clip.durSec) || 3) } : null,
@@ -897,6 +904,30 @@ async function renderReplay({
 }
 
 // --- Engine preview clip server: one TETR.IO page stays loaded, each clip restarts the round in it ---
+// Win By (not stored in replays): title becomes "<MODE> FT<n>+<wb>" like TETR.IO.
+// First-to = the lowest value the score history allows (never below loser + 1), capped at the winner's wins.
+function applyWinBy(scoreboard, winBy) {
+  const wb = Math.max(1, Math.round(Number(winBy) || 1));
+  if (!scoreboard?.final) return;
+  const w = Math.max(scoreboard.final.s1, scoreboard.final.s2);
+  const l = Math.min(scoreboard.final.s1, scoreboard.final.s2);
+  if (wb <= 1 || w - l < wb) {
+    scoreboard.winBy = 1;
+    return;
+  }
+  // the match would have ended earlier at any state with max >= ft and lead >= wb
+  let ft = l + 1;
+  for (const st of scoreboard.perRound || []) {
+    const hi = Math.max(st.s1, st.s2);
+    if (Math.abs(st.s1 - st.s2) >= wb) ft = Math.max(ft, hi + 1);
+  }
+  ft = Math.min(ft, w);
+  scoreboard.winBy = wb;
+  scoreboard.ft = ft;
+  const mode = String(scoreboard.title || '').replace(/\s*FT\d+.*$/, '');
+  scoreboard.title = `${mode} FT${ft}+${wb}`;
+}
+
 function buildVideoOverrides({ engineSettings = null, bgOpacity = 100, boardOpacity = 85 }) {
   const videoOverrides = { ...(engineSettings || {}) };
   if (videoOverrides.actiontext === 'onlyimportant') videoOverrides.actiontext = 'some';
@@ -959,6 +990,7 @@ function createClipServer({ cacheDir, emit }) {
       appearance,
       graphicsPreset: opts.graphicsPreset || 'high',
       videoOverrides: buildVideoOverrides(opts),
+      customBackground: isZenith ? '' : String(opts.engineSettings?.custombg || ''),
     });
 
     const s = { key, ses, parsed, isZenith, ffmpegPath, resolvedEncoder, cur: null, win: null };
@@ -1037,7 +1069,7 @@ function createClipServer({ cacheDir, emit }) {
     const opts = msg.options || {};
     const id = msg.id;
     const progress = (p) => emit({ type: 'clip-progress', id, stage: p.stage, progress: p.progress });
-    const key = JSON.stringify([opts.replayPath, opts.graphicsPreset || 'high', opts.appearancePath || '', Boolean(opts.swapSides)]);
+    const key = JSON.stringify([opts.replayPath, opts.graphicsPreset || 'high', opts.appearancePath || '', Boolean(opts.swapSides), String(opts.engineSettings?.custombg || '')]);
     if (!session || session.key !== key) {
       await closeSession();
       await openSession(opts, key, progress);

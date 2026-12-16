@@ -91,10 +91,11 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'slow_countdown_slide'
   );
 
-  // 6. Capture SFX events for deterministic offline audio mixing
+  // 6. Capture SFX events for deterministic offline audio mixing (sounds named in window.__trdrMuteSfx, or played inside
+  // window.__trdrMuteWindow [from, to] timeline seconds except the countdown, are skipped)
   replaceOne(
     new RegExp(`if\\(a<=0\\)return null;const r=e\\.createBufferSource\\(\\);r\\.buffer=b;`),
-    `if(a<=0)return null;if(window.__offlineSfx){const q={buffer:b,offset:o.offset,length:o.len,gain:a,pan:"minimal"!==${settingsVar}.video.graphics?s:0,rate:"minimal"!==${settingsVar}.video.graphics?i:1,time:e.currentTime,stop:Infinity};window.__offlineSfx.push(q);const token={};C.set(token,{stop:(t=0)=>{q.stop=Math.min(q.stop,t||e.currentTime)}});return token}const r=e.createBufferSource();r.buffer=b;`,
+    `if(a<=0)return null;if(window.__trdrMuteSfx&&window.__trdrMuteSfx.has(t))return null;{const mw=window.__trdrMuteWindow;if(mw&&e.currentTime>=mw[0]&&e.currentTime<=mw[1]&&!/^(countdown|go$)/.test(t))return null}if(window.__offlineSfx){const q={buffer:b,offset:o.offset,length:o.len,gain:a,pan:"minimal"!==${settingsVar}.video.graphics?s:0,rate:"minimal"!==${settingsVar}.video.graphics?i:1,time:e.currentTime,stop:Infinity};window.__offlineSfx.push(q);const token={};C.set(token,{stop:(t=0)=>{q.stop=Math.min(q.stop,t||e.currentTime)}});return token}const r=e.createBufferSource();r.buffer=b;`,
     'sfx_hook'
   );
 
@@ -268,6 +269,18 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
 
   // 16. Expose TETR.IO's "apply settings" & "rebuild filters" so the Engine preview can change settings live
   //     (background, invert, bloom, chromatic aberration are only applied by these). Optional: skipped if not found.
+  // 17. Replay "next round" delay (1 s after the KO) can be stretched, so the Round Score Screen
+  //     plays after the KO animation like in a live match. Optional: skipped if not found.
+  {
+    const nr = /"next"===(\w+)\?50:500\),void (\w+)\.setUnsafeTimeout\(\(\(\)=>\{(\w+)\.endNow\(\),(\w+)\(\)\}\),"next"===\1\?100:1e3\)/g;
+    const found = [...source.matchAll(nr)];
+    if (found.length === 1) {
+      const [all, mode, timer, game, next] = found[0];
+      const rep = `"next"===${mode}?50:(window.__trdrNextRoundDelay||1e3)-500),void ${timer}.setUnsafeTimeout((()=>{${game}.endNow(),${next}()}),"next"===${mode}?100:(window.__trdrNextRoundDelay||1e3))`;
+      source = source.slice(0, found[0].index) + rep + source.slice(found[0].index + all.length);
+    }
+  }
+
   for (const [pattern, hook] of [
     [/function (\w+)\(\)\{if\(\w+\(\),\w+\.handling\.arr=parseFloat\(/g, '__trdrApplySettings'],
     [/function (\w+)\(\)\{if\((\w+)\)\{if\("ultra"!==\w+\.video\.graphics\)return \2\.filters=null/g, '__trdrRebuildFilters'],

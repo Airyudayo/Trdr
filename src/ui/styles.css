@@ -79,7 +79,7 @@ h1 { margin: 0; font-size: 13px; font-weight: 600; }
 .card-head-row, .encoder-head, .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 
 /* Controls */
-.btn, .icon-btn, .dropdown-trigger, input[type="text"], select {
+.btn, .icon-btn, .dropdown-trigger, input[type="text"], input[type="number"], select {
   min-height: 32px; border: 1px solid var(--stroke); border-radius: 4px; background: var(--control); color: var(--text); font: inherit;
 }
 .btn { padding: 4px 12px; white-space: nowrap; cursor: pointer; }
@@ -95,6 +95,9 @@ h1 { margin: 0; font-size: 13px; font-weight: 600; }
 input[type="text"], select { width: 100%; min-width: 0; padding: 4px 10px; }
 input[type="text"] { border-bottom-color: var(--strong); }
 input[type="text"]:focus { outline: none; border-bottom: 2px solid var(--accent); }
+.win-by-field { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.win-by-field label { margin: 0; }
+.win-by-field input { width: 72px; padding: 4px 8px; text-align: center; }
 option { background: var(--flyout); color: var(--text); }
 input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
 input[type="range"] { width: 100%; }

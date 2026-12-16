@@ -42,6 +42,8 @@ pub struct RenderJob {
     pub split_rounds: bool,
     pub clip: String,
     pub swap_sides: bool,
+    pub round_screen: bool,
+    pub win_by: u32,
 }
 
 /// Locate how to invoke the Electron CLI renderer:
@@ -291,6 +293,13 @@ fn render_args(job: RenderJob) -> Vec<String> {
     }
     if job.swap_sides {
         args.push("--swap-sides".to_string());
+    }
+    if job.round_screen {
+        args.push("--round-screen".to_string());
+    }
+    if job.win_by > 1 {
+        args.push("--win-by".to_string());
+        args.push(job.win_by.to_string());
     }
     args
 }
