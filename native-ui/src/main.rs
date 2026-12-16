@@ -63,6 +63,7 @@ const INIT_SCRIPT: &str = r#"
     pickReplay: () => invoke('pickReplay'),
     pickOutput: (defaultPath) => invoke('pickOutput', { defaultPath }),
     pickAppearance: () => invoke('pickAppearance'),
+    pickMedia: (kind) => invoke('pickMedia', { kind }),
     inspectReplay: (filePath) => invoke('inspectReplay', { filePath }),
     fetchReplayById: (replayId) => invoke('fetchReplayById', { replayId }),
     searchPlayerReplays: (username) => invoke('searchPlayerReplays', { username }),
@@ -125,6 +126,9 @@ fn parse_render_job(opts: &Value) -> RenderJob {
         show_header: opts.get("showHeader").and_then(|b| b.as_bool()).unwrap_or(false),
         split_rounds: opts.get("splitRounds").and_then(|b| b.as_bool()).unwrap_or(false),
         clip: opts.get("clip").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        swap_sides: opts.get("swapSides").and_then(|b| b.as_bool()).unwrap_or(false),
+        round_screen: opts.get("roundScreen").and_then(|b| b.as_bool()).unwrap_or(false),
+        win_by: opts.get("winBy").and_then(|n| n.as_u64()).unwrap_or(1).max(1) as u32,
     }
 }
 
@@ -287,6 +291,8 @@ fn start_clip(opts: &Value, id: u64, proxy: EventLoopProxy<UserEvent>, cache_dir
             })
             .unwrap_or(false);
         if !sent {
+            // the engine stopped answering: drop it so the next request starts a fresh one
+            stop_clip_server();
             if let Some(id) = take_pending(gen) {
                 send_resolve(&proxy, id, false, Value::String("Could not reach the preview engine.".to_string()));
             }
@@ -399,6 +405,25 @@ fn handle_ipc_request(
                 }
                 let path = dlg
                     .save_file()
+                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                    .unwrap_or(Value::Null);
+                send_resolve(&proxy, id, true, path);
+            });
+        }
+        "pickMedia" => {
+            let is_bgm = args.get("kind").and_then(|s| s.as_str()) == Some("bgm");
+            std::thread::spawn(move || {
+                let dlg = if is_bgm {
+                    rfd::FileDialog::new()
+                        .set_title("Select Custom BGM")
+                        .add_filter("Audio", &["mp3", "ogg", "wav", "flac", "m4a", "aac", "opus"])
+                } else {
+                    rfd::FileDialog::new()
+                        .set_title("Select Custom Background")
+                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
+                };
+                let path = dlg
+                    .pick_file()
                     .map(|p| Value::String(p.to_string_lossy().to_string()))
                     .unwrap_or(Value::Null);
                 send_resolve(&proxy, id, true, path);

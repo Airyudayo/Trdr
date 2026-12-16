@@ -70,6 +70,24 @@ function applyShowUpToDateToast(enabled) {
 applyShowUpToDateToast(localStorage.getItem('showUpToDateToast') !== '0');
 showUpToDateToastCheck?.addEventListener('change', () => applyShowUpToDateToast(showUpToDateToastCheck.checked));
 
+// Short error message in the corner, so failures are visible from any tab
+let errorToastTimer = null;
+function showErrorToast(message) {
+  let el = document.getElementById('errorToast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'errorToast';
+    el.className = 'error-toast';
+    el.setAttribute('role', 'alert');
+    el.addEventListener('click', () => el.classList.remove('is-visible'));
+    document.body.appendChild(el);
+  }
+  el.textContent = String(message || 'Something went wrong.').split('\n')[0];
+  el.classList.add('is-visible');
+  clearTimeout(errorToastTimer);
+  errorToastTimer = setTimeout(() => el.classList.remove('is-visible'), 6000);
+}
+
 function showUpdateToast() {
   if (!updateToast) return;
   updateToast.classList.remove('hidden');
@@ -180,6 +198,7 @@ function switchTab(btn) {
   });
   nextPanel.classList.remove('leaving');
   nextPanel.classList.add('active');
+  onClipTabChange(btn.dataset.tab);
   nextPanel.scrollTop = 0;
 
   if (reduceMotionQuery.matches) {
@@ -263,6 +282,17 @@ settingsModal.addEventListener('click', (e) => {
 
 // Client & Appearance Settings
 const clientBadge = document.getElementById('clientBadge');
+const statusDot = document.getElementById('statusDot');
+let engineState = 'warn'; // warn = checking, ok = ready, error = setup needed
+
+// Dot on the Settings button (seen when the side bar is collapsed): green ready, amber checking, red setup needed, blue rendering
+function updateStatusDot() {
+  if (!statusDot) return;
+  const state = busy ? 'busy' : engineState;
+  statusDot.className = `status-dot ${state}`;
+  const label = { busy: 'Rendering', ok: 'Engine Ready', error: 'Setup Needed', warn: 'Checking...' }[state];
+  settingsBtn?.setAttribute('title', `Settings · ${label}`);
+}
 const cachePathInput = document.getElementById('cachePathInput');
 const setupBtn = document.getElementById('setupBtn');
 const appearanceInput = document.getElementById('appearanceInput');
@@ -292,6 +322,39 @@ const roundsNoneBtn = document.getElementById('roundsNoneBtn');
 const roundsChecklist = document.getElementById('roundsChecklist');
 const countdownCheck = document.getElementById('countdownCheck');
 const countdownLabel = document.getElementById('countdownLabel');
+const roundScoreCheck = document.getElementById('roundScoreCheck');
+const roundScoreLabel = document.getElementById('roundScoreLabel');
+const winByInput = document.getElementById('winByInput');
+// Win By: 1 .. (winner's wins - loser's wins), per replay
+function clampWinBy() {
+  if (!winByInput) return 1;
+  const max = Math.max(1, Number(winByInput.max) || 1);
+  const v = Math.max(1, Math.min(max, Math.round(Number(winByInput.value) || 1)));
+  winByInput.value = String(v);
+  return v;
+}
+winByInput?.addEventListener('change', clampWinBy);
+let countdownLockedByMode = false; // Quick Play: no countdown
+let countdownBeforeRoundScore = null; // user's own Countdown choice, restored when Round Score Screen goes off
+
+// Round Score Screen needs the countdown (the next round starts with it, like in TETR.IO)
+function syncRoundScoreCountdown() {
+  if (!roundScoreCheck) return;
+  if (roundScoreCheck.checked && !roundScoreCheck.disabled) {
+    if (countdownBeforeRoundScore === null) countdownBeforeRoundScore = countdownCheck.checked;
+    countdownCheck.checked = true;
+    countdownCheck.disabled = true;
+    countdownLabel.title = 'Always on with Round Score Screen.';
+  } else {
+    if (countdownBeforeRoundScore !== null && !countdownLockedByMode) countdownCheck.checked = countdownBeforeRoundScore;
+    countdownBeforeRoundScore = null;
+    if (!countdownLockedByMode) {
+      countdownCheck.disabled = false;
+      countdownLabel.title = '';
+    }
+  }
+}
+roundScoreCheck?.addEventListener('change', syncRoundScoreCountdown);
 const profileCheck = document.getElementById('profileCheck');
 const scoreboardCheck = document.getElementById('scoreboardCheck');
 const scoreboardLabel = document.getElementById('scoreboardLabel');
@@ -335,6 +398,8 @@ const chromaRange = document.getElementById('chromaRange');
 const chromaVal = document.getElementById('chromaVal');
 const flashwaveRange = document.getElementById('flashwaveRange');
 const flashwaveVal = document.getElementById('flashwaveVal');
+const boardSizeRange = document.getElementById('boardSizeRange');
+const boardSizeVal = document.getElementById('boardSizeVal');
 const bouncinessRange = document.getElementById('bouncinessRange');
 const bouncinessVal = document.getElementById('bouncinessVal');
 const shakinessRange = document.getElementById('shakinessRange');
@@ -342,10 +407,34 @@ const shakinessVal = document.getElementById('shakinessVal');
 const bgmVolumeRange = document.getElementById('bgmVolumeRange');
 const bgmVolumeVal = document.getElementById('bgmVolumeVal');
 const sfxVolumeRange = document.getElementById('sfxVolumeRange');
+const masterVolumeRange = document.getElementById('masterVolumeRange');
+const masterVolumeVal = document.getElementById('masterVolumeVal');
+const stereoRange = document.getElementById('stereoRange');
+const stereoVal = document.getElementById('stereoVal');
 const sfxVolumeVal = document.getElementById('sfxVolumeVal');
 const actionTextSelect = document.getElementById('actionTextSelect');
+const sidesField = document.getElementById('sidesField');
+const sidesSelect = document.getElementById('sidesSelect');
+
+// Board sides for 2-player replays. TETR.IO lists the winner first (left), so swapping hides the result.
+// Per replay, not saved: every newly opened replay starts with TETR.IO's order.
+function setupSidesSelect(info) {
+  if (!sidesField || !sidesSelect) return;
+  const players = Array.isArray(info?.players) ? info.players : [];
+  const show = !info?.singleplayer && players.length === 2;
+  sidesField.classList.toggle('hidden', !show);
+  sidesSelect.value = 'default';
+  if (!show) return;
+  const [a, b] = players;
+  sidesSelect.options[0].textContent = `${a} left · ${b} right`;
+  sidesSelect.options[1].textContent = `${b} left · ${a} right`;
+}
 const colorShadowCheck = document.getElementById('colorShadowCheck');
 const kosCheck = document.getElementById('kosCheck');
+const sirenCheck = document.getElementById('sirenCheck');
+const bigB2bCheck = document.getElementById('bigB2bCheck');
+const customBgInput = document.getElementById('customBgInput');
+const customBgmInput = document.getElementById('customBgmInput');
 const fireCheck = document.getElementById('fireCheck');
 const spinCheck = document.getElementById('spinCheck');
 const resetEngineBtn = document.getElementById('resetEngineBtn');
@@ -359,10 +448,13 @@ const rangeBindings = [
   [bloomRange, bloomVal],
   [chromaRange, chromaVal],
   [flashwaveRange, flashwaveVal],
+  [boardSizeRange, boardSizeVal],
   [bouncinessRange, bouncinessVal],
   [shakinessRange, shakinessVal],
   [bgmVolumeRange, bgmVolumeVal],
   [sfxVolumeRange, sfxVolumeVal],
+  [masterVolumeRange, masterVolumeVal],
+  [stereoRange, stereoVal],
 ];
 
 const ENGINE_STORAGE_KEY = 'engineConfig';
@@ -376,23 +468,49 @@ const engineValueControls = [
   ['bloom', bloomRange],
   ['chroma', chromaRange],
   ['flashwave', flashwaveRange],
+  ['boardSize', boardSizeRange],
   ['bounciness', bouncinessRange],
   ['shakiness', shakinessRange],
   ['bgmVolume', bgmVolumeRange],
   ['sfxVolume', sfxVolumeRange],
+  ['masterVolume', masterVolumeRange],
+  ['stereo', stereoRange],
   ['actionText', actionTextSelect],
+  ['customBg', customBgInput],
+  ['customBgm', customBgmInput],
 ];
 const engineCheckControls = [
   ['colorShadow', colorShadowCheck],
   ['kos', kosCheck],
   ['fire', fireCheck],
   ['spin', spinCheck],
+  ['siren', sirenCheck],
+  ['bigb2b', bigB2bCheck],
 ];
+
+// Quick Play replays use 100% Background Opacity (no tower shade); the user's own value comes back after
+var qpBgActive = false;
+var bgOpacityBeforeQp = null;
+
+function applyQpBackgroundDefault(isQp) {
+  if (isQp && !qpBgActive) {
+    bgOpacityBeforeQp = bgOpacityRange.value;
+    qpBgActive = true;
+    bgOpacityRange.value = '100';
+  } else if (!isQp && qpBgActive) {
+    qpBgActive = false;
+    bgOpacityRange.value = bgOpacityBeforeQp ?? '85';
+  }
+  const label = document.getElementById('bgOpacityVal');
+  if (label) label.textContent = `${bgOpacityRange.value}%`;
+}
 
 function saveEngineConfig() {
   try {
     const data = {};
     for (const [key, el] of engineValueControls) data[key] = el.value;
+    // don't let the Quick Play value replace the user's saved Background Opacity
+    if (qpBgActive && bgOpacityBeforeQp !== null) data.bgOpacity = bgOpacityBeforeQp;
     for (const [key, el] of engineCheckControls) data[key] = el.checked;
     localStorage.setItem(ENGINE_STORAGE_KEY, JSON.stringify(data));
   } catch { }
@@ -443,9 +561,63 @@ for (const [, el] of [
 
 loadEngineConfig();
 
+// Render tab & toggles that apply to every replay: remembered between app launches.
+// Saved only on the user's own changes; per-replay locks (Quick Play, singleplayer) don't overwrite them.
+const RENDER_STORAGE_KEY = 'renderConfig';
+const renderValueControls = [
+  ['resolution', resSelect],
+  ['fps', fpsSelect],
+  ['encoder', encoderSelect],
+  ['appearance', appearanceInput],
+];
+const renderCheckControls = [
+  ['countdown', countdownCheck],
+  ['roundScreen', roundScoreCheck],
+  ['profile', profileCheck],
+  ['winnerScreen', winnerScreenCheck],
+  ['resultScreen', resultScreenCheck],
+  ['splitRounds', splitRoundsCheck],
+  ['scoreboard', scoreboardCheck],
+  ['header', headerCheck],
+];
+let renderPrefs = {};
+try {
+  renderPrefs = JSON.parse(localStorage.getItem(RENDER_STORAGE_KEY) || '{}') || {};
+} catch {
+  renderPrefs = {};
+}
+function renderPref(key, fallback) {
+  return typeof renderPrefs[key] === typeof fallback ? renderPrefs[key] : fallback;
+}
+function saveRenderPref(key, value) {
+  renderPrefs[key] = value;
+  try {
+    localStorage.setItem(RENDER_STORAGE_KEY, JSON.stringify(renderPrefs));
+  } catch {}
+}
+for (const [key, el] of renderValueControls) {
+  if (!el) continue;
+  const v = renderPrefs[key];
+  if (typeof v === 'string' && (el.tagName !== 'SELECT' || [...el.options].some((o) => o.value === v))) el.value = v;
+  el.addEventListener('change', () => saveRenderPref(key, el.value));
+}
+for (const [key, el] of renderCheckControls) {
+  if (!el) continue;
+  if (typeof renderPrefs[key] === 'boolean') el.checked = renderPrefs[key];
+  el.addEventListener('change', () => {
+    if (!el.disabled) saveRenderPref(key, el.checked);
+  });
+}
+// Round Score Screen locks Countdown on; keep the user's own Countdown choice underneath
+if (roundScoreCheck?.checked) {
+  countdownCheck.checked = renderPref('countdown', false);
+  syncRoundScoreCountdown();
+}
+
 resetEngineBtn.addEventListener('click', () => {
   graphicsSelect.value = 'high';
-  bgOpacityRange.value = '85';
+  bgOpacityRange.value = qpBgActive ? '100' : '85';
+  if (qpBgActive) bgOpacityBeforeQp = '85';
   boardOpacityRange.value = '85';
   gridOpacityRange.value = '10';
   shadowOpacityRange.value = '15';
@@ -453,15 +625,22 @@ resetEngineBtn.addEventListener('click', () => {
   bloomRange.value = '100';
   chromaRange.value = '50';
   flashwaveRange.value = '100';
+  boardSizeRange.value = '100';
   bouncinessRange.value = '100';
   shakinessRange.value = '100';
   bgmVolumeRange.value = '100';
   sfxVolumeRange.value = '100';
+  masterVolumeRange.value = '100';
+  stereoRange.value = '50';
   actionTextSelect.value = 'all';
   colorShadowCheck.checked = false;
   kosCheck.checked = true;
   fireCheck.checked = true;
   spinCheck.checked = true;
+  sirenCheck.checked = true;
+  bigB2bCheck.checked = false;
+  customBgInput.value = '';
+  customBgmInput.value = '';
   for (const [input, label] of rangeBindings) {
     label.textContent = `${input.value}%`;
   }
@@ -574,6 +753,7 @@ function updateButtons() {
   stopBtn.classList.toggle('hidden', !busy);
   stopBtn.disabled = !busy;
   updateClipUi();
+  updateStatusDot();
 }
 
 async function refreshClientStatus() {
@@ -582,10 +762,13 @@ async function refreshClientStatus() {
   if (status.ready) {
     clientBadge.textContent = 'Engine Ready';
     clientBadge.className = 'badge badge-ok';
+    engineState = 'ok';
   } else {
     clientBadge.textContent = 'Setup Needed';
     clientBadge.className = 'badge badge-warn';
+    engineState = 'error';
   }
+  updateStatusDot();
 }
 
 let outputAutoGenerated = true;
@@ -631,6 +814,9 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     metaMode.textContent = `${info.mode} · ${info.roundCount} round${info.roundCount > 1 ? 's' : ''}`;
     metaDuration.textContent = `~${info.estimatedSeconds}s`;
     replayMeta.classList.remove('hidden');
+    setupSidesSelect(info);
+    // Big B2B Counter only matters for Season 1 rules (B2B chaining, no surge)
+    bigB2bCheck.disabled = !info.season1;
     onClipReplayLoaded(info);
 
     if (!outputInput.value.trim() || outputAutoGenerated) {
@@ -641,8 +827,8 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     populateRoundsChecklist(info.roundCount || 1, Boolean(info.singleplayer));
     const modeLower = String(info.mode || '').toLowerCase();
     const isQp2 = modeLower === 'zenith' || modeLower === 'zenithex';
-    // Quick Play's tower ignores TETR.IO's Background setting
-    document.getElementById('bgOpacityNote')?.classList.toggle('hidden', !isQp2);
+    applyQpBackgroundDefault(isQp2);
+    countdownLockedByMode = isQp2;
     if (isQp2) {
       countdownCheck.checked = false;
       countdownCheck.disabled = true;
@@ -650,6 +836,21 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     } else {
       countdownCheck.disabled = false;
       countdownLabel.title = '';
+    }
+    if (winByInput) {
+      const maxWb = info.singleplayer ? 1 : Math.max(1, Number(info.maxWinBy) || 1);
+      winByInput.max = String(maxWb);
+      winByInput.value = '1';
+      winByInput.disabled = Boolean(info.singleplayer) || maxWb <= 1;
+    }
+    if (roundScoreCheck) {
+      // between-round screen: multiplayer replays only
+      roundScoreCheck.disabled = Boolean(info.singleplayer);
+      if (roundScoreCheck.disabled) roundScoreCheck.checked = false;
+      roundScoreLabel.title = info.singleplayer
+        ? 'Round Score Screen is only available for multiplayer (.ttrm) replays.'
+        : "TETR.IO's big score screen between rounds";
+      syncRoundScoreCountdown();
     }
     if (winnerScreenCheck) {
       if (isQp2 || info.singleplayer) {
@@ -661,7 +862,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
             : 'Winner Screen is only available for multiplayer (.ttrm) replays.';
         }
       } else {
-        if (winnerScreenCheck.disabled) winnerScreenCheck.checked = true;
+        if (winnerScreenCheck.disabled) winnerScreenCheck.checked = renderPref('winnerScreen', true);
         winnerScreenCheck.disabled = false;
         if (winnerScreenLabel) winnerScreenLabel.title = '';
       }
@@ -671,7 +872,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
       scoreboardCheck.disabled = true;
       scoreboardLabel.title = 'Scoreboard cannot be enabled for singleplayer (.ttr) replays.';
     } else {
-      if (scoreboardCheck.disabled) scoreboardCheck.checked = true;
+      if (scoreboardCheck.disabled) scoreboardCheck.checked = renderPref('scoreboard', true);
       scoreboardCheck.disabled = false;
       scoreboardLabel.title = '';
     }
@@ -679,6 +880,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     updateButtons();
   } catch (err) {
     statusText.textContent = `Error loading replay: ${err.message}`;
+    showErrorToast(`Couldn't load the replay: ${err.message}`);
   }
 }
 
@@ -1213,9 +1415,9 @@ function showSearchPanel(res) {
   requestAnimationFrame(updateSearchTabIndicator);
 }
 
-async function loadReplayById(overrideId = null) {
+async function loadReplayById(overrideId = null, { quiet = false } = {}) {
   const rawId = String(overrideId ?? replayIdInput?.value ?? '').trim();
-  if (!rawId || busy) return;
+  if (!rawId || busy) return false;
   if (fetchReplayBtn) fetchReplayBtn.disabled = true;
   statusText.textContent = `Downloading replay ${rawId}...`;
   searchResultsPanel?.classList.remove('open');
@@ -1225,11 +1427,20 @@ async function loadReplayById(overrideId = null) {
     await loadReplayFile(res.path, res.suggestedOutputPath);
     const renderTabBtn = document.querySelector('.tab-btn[data-tab="render"]');
     renderTabBtn?.click();
+    return true;
   } catch (err) {
     statusText.textContent = `Error downloading replay: ${err.message}`;
+    if (!quiet) showErrorToast(`Couldn't download replay ${rawId}: ${err.message}`);
+    return false;
   } finally {
     updateButtons();
   }
+}
+
+// A bare replay ID like 65194989aef9 (12 or 24 hex characters, with at least one digit)
+function isBareReplayId(raw) {
+  const s = String(raw || '').trim();
+  return /^(?:[0-9a-f]{12}|[0-9a-f]{24})$/i.test(s) && /\d/.test(s);
 }
 
 async function handleSearchReplay() {
@@ -1238,6 +1449,10 @@ async function handleSearchReplay() {
   if (isReplayUrlOrId(raw)) {
     await loadReplayById(raw);
     return;
+  }
+  if (isBareReplayId(raw)) {
+    // try it as a replay ID first; if that fails it may still be a username
+    if (await loadReplayById(raw, { quiet: true })) return;
   }
   if (typeof window.api.searchPlayerReplays !== 'function') {
     await loadReplayById(raw);
@@ -1251,6 +1466,9 @@ async function handleSearchReplay() {
     statusText.textContent = `Found replays for ${res.username}.`;
   } catch (err) {
     statusText.textContent = `Search failed: ${err.message}`;
+    showErrorToast(isBareReplayId(raw)
+      ? `No replay or player found for "${raw}"`
+      : `Search failed: ${err.message}`);
     searchResultsPanel?.classList.remove('open');
   } finally {
     updateButtons();
@@ -1309,6 +1527,9 @@ function buildJobOptions() {
     bloom: Number(bloomRange.value) / 100,
     chroma: Number(chromaRange.value) / 100,
     flashwave: Number(flashwaveRange.value) / 100,
+    zoom: Math.max(0.5, Math.min(1.3, Number(boardSizeRange.value) / 100)),
+    // TETR.IO's stereo (how far sounds pan to their board's side); moved into its volume settings in the engine
+    stereo: Math.max(0, Math.min(1, Number(stereoRange.value) / 100)),
     bounciness: Math.max(0, Math.min(2, Number(bouncinessRange.value) / 100)),
     shakiness: Math.max(0, Math.min(1.1, Number(shakinessRange.value) / 100)),
     actiontext: actionTextSelect.value,
@@ -1316,6 +1537,11 @@ function buildJobOptions() {
     kos: kosCheck.checked,
     fire: fireCheck.checked,
     spin: spinCheck.checked,
+    siren: sirenCheck.checked,
+    bigb2b: bigB2bCheck.checked,
+    // file paths, read by the engine (background: not used in Quick Play)
+    custombg: customBgInput.value.trim(),
+    custombgm: customBgmInput.value.trim(),
   };
   return {
     replayPath: selectedReplayPath,
@@ -1329,9 +1555,11 @@ function buildJobOptions() {
     encoder: encoderSelect.value,
     bgOpacity: Number(bgOpacityRange.value),
     boardOpacity: Number(boardOpacityRange.value),
-    bgmVolume: Number(bgmVolumeRange.value) / 100,
-    sfxVolume: Number(sfxVolumeRange.value) / 100,
+    // Master Volume scales both (Trdr mixes the audio itself)
+    bgmVolume: (Number(bgmVolumeRange.value) / 100) * (Number(masterVolumeRange.value) / 100),
+    sfxVolume: (Number(sfxVolumeRange.value) / 100) * (Number(masterVolumeRange.value) / 100),
     engineSettings,
+    swapSides: sidesSelect?.value === 'swap' && !sidesField?.classList.contains('hidden'),
     countdown: countdownCheck.checked,
     firstRoundCountdown: firstRoundCountdownCheck ? firstRoundCountdownCheck.checked : true,
     showProfile: profileCheck.checked,
@@ -1340,6 +1568,8 @@ function buildJobOptions() {
     showResultScreen: resultScreenCheck ? resultScreenCheck.checked : true,
     showHeader: headerCheck.checked,
     splitRounds: splitRoundsCheck.checked,
+    roundScreen: Boolean(roundScoreCheck?.checked && !roundScoreCheck.disabled),
+    winBy: clampWinBy(),
   };
 }
 
@@ -1584,12 +1814,33 @@ async function showClip(url) {
     const where = clipState.info?.singleplayer ? '' : `Round ${clipState.round} · `;
     info.textContent = `${where}${clipState.startSec.toFixed(1)}s → ${(clipState.startSec + CLIP_DUR_SEC).toFixed(1)}s · 720p · 30 FPS · press play to watch again`;
   }
+  // only play when the Customize tab is open; otherwise wait until the user comes back to it
+  if (document.querySelector('.tab-btn.active')?.dataset.tab === 'engine') playClipVideo();
+  else clipState.pendingPlay = true;
+  updateClipUi();
+}
+
+function playClipVideo() {
+  const video = clipEl('clipVideo');
+  if (!video || !clipState.hasVideo) return;
+  clipState.pendingPlay = false;
   video.play().catch(() => {
     // autoplay with sound blocked: start muted, the user can unmute
     video.muted = true;
     video.play().catch(() => {});
   });
-  updateClipUi();
+}
+
+// Preview sound only on the Customize tab: pause when leaving it, play a finished-but-unseen clip on return
+function onClipTabChange(tab) {
+  const video = clipEl('clipVideo');
+  if (!video) return;
+  if (tab === 'engine') {
+    if (clipState.pendingPlay) playClipVideo();
+  } else if (!video.paused) {
+    video.pause();
+  }
+  syncClipPlayBtn();
 }
 
 function handleClipProgress(data) {
@@ -1645,15 +1896,21 @@ for (const el of [
   bloomRange,
   chromaRange,
   flashwaveRange,
+  boardSizeRange,
   bouncinessRange,
   shakinessRange,
   bgmVolumeRange,
   sfxVolumeRange,
+  masterVolumeRange,
+  stereoRange,
   actionTextSelect,
+  sidesSelect,
   colorShadowCheck,
   kosCheck,
   fireCheck,
   spinCheck,
+  sirenCheck,
+  bigB2bCheck,
   scoreboardCheck,
   headerCheck,
 ]) {
@@ -1729,12 +1986,34 @@ pickAppearanceBtn.addEventListener('click', async () => {
   const file = await window.api.pickAppearance();
   if (file) {
     appearanceInput.value = file;
+    saveRenderPref('appearance', file);
     scheduleClip();
   }
 });
 
+// Custom background image & BGM (Customize tab)
+for (const [kind, input] of [['background', customBgInput], ['bgm', customBgmInput]]) {
+  const cap = kind === 'bgm' ? 'Bgm' : 'Bg';
+  document.getElementById(`pickCustom${cap}Btn`)?.addEventListener('click', async () => {
+    const file = await window.api.pickMedia(kind);
+    if (!file) return;
+    input.value = file;
+    input.title = file;
+    saveEngineConfig();
+    scheduleClip();
+  });
+  document.getElementById(`clearCustom${cap}Btn`)?.addEventListener('click', () => {
+    if (!input.value) return;
+    input.value = '';
+    input.title = '';
+    saveEngineConfig();
+    scheduleClip();
+  });
+}
+
 clearAppearanceBtn.addEventListener('click', () => {
   appearanceInput.value = '';
+  saveRenderPref('appearance', '');
   scheduleClip();
 });
 
@@ -1772,6 +2051,7 @@ renderBtn.addEventListener('click', async () => {
     encoderBadge.textContent = 'STOPPED';
     encoderBadge.classList.remove('live');
     statusText.textContent = err.message?.includes('stopped') ? 'Render stopped.' : `Render failed: ${err.message}`;
+    if (!err.message?.includes('stopped')) showErrorToast(`Render failed: ${err.message}`);
   } finally {
     busy = false;
     updateButtons();

@@ -45,8 +45,11 @@ function parseCliArgs(argv) {
     winnerScreen: true,
     resultScreen: true,
     splitRounds: false,
+    roundScreen: false,
+    winBy: 1,
     clip: null,
     clipServer: false,
+    swapSides: false,
     setupOnly: false,
     json: false,
   };
@@ -87,7 +90,10 @@ function parseCliArgs(argv) {
     else if (a === '--result-screen') opts.resultScreen = true;
     else if (a === '--header') opts.header = true;
     else if (a === '--split-rounds') opts.splitRounds = true;
+    else if (a === '--round-screen') opts.roundScreen = true;
+    else if (a === '--win-by') opts.winBy = Number(rest[++i]) || 1;
     else if (a === '--clip-server') opts.clipServer = true;
+    else if (a === '--swap-sides') opts.swapSides = true;
     else if (a === '--clip') {
       // --clip <round>:<startSec>:<durSec>
       const [r, s, d] = String(rest[++i] || '').split(':').map(Number);
@@ -129,6 +135,9 @@ Options:
   --no-scoreboard     Hide match scoreboard overlay
   --header            Draw minimal match info header bar
   --split-rounds      Also export individual round clips
+  --round-screen      TETR.IO's big score screen between rounds (turns on --countdown)
+  --win-by <n>        The match's win-by setting (score screens & title), default 1
+  --swap-sides        Put the second player's board on the left (TETR.IO puts the winner on the left)
 `);
     app.quit(0);
     return;
@@ -227,7 +236,10 @@ Options:
     showWinnerScreen: opts.winnerScreen,
     showResultScreen: opts.resultScreen,
     splitRounds: opts.clip ? false : opts.splitRounds,
+    roundScreen: opts.clip ? false : opts.roundScreen,
+    winBy: opts.winBy,
     clip: opts.clip,
+    swapSides: opts.swapSides,
     onProgress: (p) => {
       if (opts.json) {
         const now = Date.now();

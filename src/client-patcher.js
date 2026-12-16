@@ -91,10 +91,11 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'slow_countdown_slide'
   );
 
-  // 6. Capture SFX events for deterministic offline audio mixing
+  // 6. Capture SFX events for deterministic offline audio mixing (sounds named in window.__trdrMuteSfx, or played inside
+  // window.__trdrMuteWindow [from, to] timeline seconds except the countdown, are skipped)
   replaceOne(
     new RegExp(`if\\(a<=0\\)return null;const r=e\\.createBufferSource\\(\\);r\\.buffer=b;`),
-    `if(a<=0)return null;if(window.__offlineSfx){const q={buffer:b,offset:o.offset,length:o.len,gain:a,pan:"minimal"!==${settingsVar}.video.graphics?s:0,rate:"minimal"!==${settingsVar}.video.graphics?i:1,time:e.currentTime,stop:Infinity};window.__offlineSfx.push(q);const token={};C.set(token,{stop:(t=0)=>{q.stop=Math.min(q.stop,t||e.currentTime)}});return token}const r=e.createBufferSource();r.buffer=b;`,
+    `if(a<=0)return null;if(window.__trdrMuteSfx&&window.__trdrMuteSfx.has(t))return null;{const mw=window.__trdrMuteWindow;if(mw&&e.currentTime>=mw[0]&&e.currentTime<=mw[1]&&!/^(countdown|go$)/.test(t))return null}if(window.__offlineSfx){const q={buffer:b,offset:o.offset,length:o.len,gain:a,pan:"minimal"!==${settingsVar}.video.graphics?s:0,rate:"minimal"!==${settingsVar}.video.graphics?i:1,time:e.currentTime,stop:Infinity};window.__offlineSfx.push(q);const token={};C.set(token,{stop:(t=0)=>{q.stop=Math.min(q.stop,t||e.currentTime)}});return token}const r=e.createBufferSource();r.buffer=b;`,
     'sfx_hook'
   );
 
@@ -189,7 +190,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   // 11. Optional 3-2-1 countdown before GO! in replay mode (GO! always plays)
   replaceOne(
     /this\.PlayZoomInto\(\),e\.countdown\)\)\{const t=e\.stride\?e\.mission\?500:0:e\.precountdown;/,
-    'this.PlayZoomInto(),((e.countdown&&!window.__disableReplayCountdown)||window.__enableReplayCountdown))){const t=e.stride?(e.mission?500:0):(window.__enableReplayCountdown?400:(window.__disableReplayCountdown?0:e.precountdown));',
+    'this.PlayZoomInto(),((e.countdown&&!window.__disableReplayCountdown)||window.__enableReplayCountdown))){const t=e.stride?(e.mission?500:0):(window.__enableReplayCountdown?(window.__trdrPrecountdown||400):(window.__disableReplayCountdown?0:e.precountdown));',
     'countdown_enable'
   );
   replaceOne(
@@ -216,7 +217,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
             `${audioVar}.BgmDynSetParam("state",2),` +
             `${audioVar}.BgmDynSetParam("isExpert",e.gamemode==="zenithex"||${gameVar}.__zenithInit.mods.includes("expert")?1:0),` +
             `${audioVar}.BgmDynSetParam("isReverse",${gameVar}.__zenithInit.mods.some(mod=>String(mod).endsWith("_reversed"))?1:0),` +
-            `(!${gameVar}.__zenithPres&&(${gameVar}.__zenithPres=new ${trVar}.Zenith({active:[${gameVar}],inactive:[],primary:${gameVar}},{games:{self:${gameVar},spec:null,get:()=>null,set:()=>{},delete:()=>{}},Find:()=>null,SetSpectate:()=>{},SetPresentation:()=>{}}),window.__zenithPres=${gameVar}.__zenithPres,${gameVar}.__zenithPres._panelSoil?.darkover&&(${gameVar}.__zenithPres._panelSoil.darkover.alpha=0)))` +
+            `((!${gameVar}.__zenithPres||window.__zenithPres!==${gameVar}.__zenithPres)&&(${gameVar}.__zenithPres=new ${trVar}.Zenith({active:[${gameVar}],inactive:[],primary:${gameVar}},{games:{self:${gameVar},spec:null,get:()=>null,set:()=>{},delete:()=>{}},Find:()=>null,SetSpectate:()=>{},SetPresentation:()=>{}}),window.__zenithPres=${gameVar}.__zenithPres,${gameVar}.__zenithPres._panelSoil?.darkover&&(${gameVar}.__zenithPres._panelSoil.darkover.alpha=0)))` +
             `)),` +
             `${gameVar}.on("start",`;
           const zenithStart =
@@ -259,15 +260,27 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'b2b_stuck_surge_position'
   );
 
-  // 15. Bigger B2B counter for Season 1 rules (chaining, no surge)
+  // 15. Bigger B2B counter for Season 1 rules (chaining, no surge); the Big B2B Counter toggle turns it off
   replaceOne(
     /(new \w+\.generic\.ns\.b2b\(this,\{texture:new (\w+)\.Texture\(t,new \2\.Rectangle\(2,214,92,92\)\),font_opts:\{\},size:)22(,y:220\}\))/,
-    (m) => `${m[1]}(this.S.setoptions.b2bchaining&&!this.S.setoptions.b2bcharging?30:22)${m[3]}`,
+    (m) => `${m[1]}(this.S.setoptions.b2bchaining&&!this.S.setoptions.b2bcharging&&window.__trdrBigB2B===true?30:22)${m[3]}`,
     'b2b_season1_size'
   );
 
   // 16. Expose TETR.IO's "apply settings" & "rebuild filters" so the Engine preview can change settings live
   //     (background, invert, bloom, chromatic aberration are only applied by these). Optional: skipped if not found.
+  // 17. Replay "next round" delay (1 s after the KO) can be stretched, so the Round Score Screen
+  //     plays after the KO animation like in a live match. Optional: skipped if not found.
+  {
+    const nr = /"next"===(\w+)\?50:500\),void (\w+)\.setUnsafeTimeout\(\(\(\)=>\{(\w+)\.endNow\(\),(\w+)\(\)\}\),"next"===\1\?100:1e3\)/g;
+    const found = [...source.matchAll(nr)];
+    if (found.length === 1) {
+      const [all, mode, timer, game, next] = found[0];
+      const rep = `"next"===${mode}?50:(window.__trdrNextRoundDelay||1e3)-500),void ${timer}.setUnsafeTimeout((()=>{${game}.endNow(),${next}()}),"next"===${mode}?100:(window.__trdrNextRoundDelay||1e3))`;
+      source = source.slice(0, found[0].index) + rep + source.slice(found[0].index + all.length);
+    }
+  }
+
   for (const [pattern, hook] of [
     [/function (\w+)\(\)\{if\(\w+\(\),\w+\.handling\.arr=parseFloat\(/g, '__trdrApplySettings'],
     [/function (\w+)\(\)\{if\((\w+)\)\{if\("ultra"!==\w+\.video\.graphics\)return \2\.filters=null/g, '__trdrRebuildFilters'],

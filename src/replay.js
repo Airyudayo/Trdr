@@ -4,7 +4,23 @@ const path = require('node:path');
 /**
  * Parse a .ttr (singleplayer) or .ttrm (multiplayer) TETR.IO replay file.
  */
-async function readReplay(filePath) {
+// Put the second player on the left: TETR.IO lists the winner first, so its board would always be on the left
+function swapReplaySides(replay) {
+  const holder = Array.isArray(replay.replay?.rounds) ? replay.replay : replay;
+  if (!Array.isArray(holder.rounds)) return;
+  const flip = (arr) => (Array.isArray(arr) && arr.length === 2 ? [arr[1], arr[0]] : arr);
+  if (Array.isArray(holder.leaderboard)) holder.leaderboard = flip(holder.leaderboard);
+  holder.rounds = holder.rounds.map((entries) => {
+    if (!Array.isArray(entries)) return entries;
+    for (const e of entries) {
+      if (Array.isArray(e?.shadowedBy)) e.shadowedBy = flip(e.shadowedBy);
+    }
+    return flip(entries);
+  });
+  if (Array.isArray(replay.users)) replay.users = flip(replay.users);
+}
+
+async function readReplay(filePath, { swapSides = false } = {}) {
   const absPath = path.resolve(filePath);
   const rawText = await fs.readFile(absPath, 'utf8');
   let replay;
@@ -21,6 +37,7 @@ async function readReplay(filePath) {
   // .ttrm has `replay.replay.rounds` or `replay.rounds`; .ttr has `replay.replay` (single game) or `endcontext`
   const isMultiplayer = Array.isArray(replay.replay?.rounds) || Array.isArray(replay.rounds);
   const singleplayer = !isMultiplayer;
+  if (isMultiplayer && swapSides) swapReplaySides(replay);
 
   let rounds = [];
   let players = [];

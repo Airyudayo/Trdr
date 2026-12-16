@@ -16,6 +16,10 @@ pub struct ReplayInfo {
     pub total_frames: u64,
     pub estimated_seconds: u64,
     pub round_frames: Vec<u64>,
+    /// Season 1 rules: B2B chaining without surge (charging)
+    pub season1: bool,
+    /// Highest possible Win By (winner's wins - loser's wins), at least 1
+    pub max_win_by: u32,
 }
 
 pub fn get_cache_dir() -> PathBuf {
@@ -212,6 +216,44 @@ pub fn inspect_replay(path: &Path) -> Result<ReplayInfo, String> {
         total_frames,
         estimated_seconds,
         round_frames,
+        season1: !singleplayer && is_season1(&v),
+        max_win_by: if singleplayer { 1 } else { max_win_by(&v) },
+    })
+}
+
+fn max_win_by(v: &Value) -> u32 {
+    let lb = v
+        .get("replay")
+        .and_then(|r| r.get("leaderboard"))
+        .or_else(|| v.get("leaderboard"))
+        .and_then(|l| l.as_array());
+    let mut wins: Vec<u64> = lb
+        .map(|a| a.iter().map(|p| p.get("wins").and_then(|w| w.as_u64()).unwrap_or(0)).collect())
+        .unwrap_or_default();
+    if wins.len() < 2 {
+        return 1;
+    }
+    wins.sort_unstable_by(|a, b| b.cmp(a));
+    (wins[0].saturating_sub(wins[1]) as u32).max(1)
+}
+
+/// First game options object in the replay (has b2bchaining) -> chaining on, charging off
+fn is_season1(v: &Value) -> bool {
+    fn find(v: &Value) -> Option<&serde_json::Map<String, Value>> {
+        match v {
+            Value::Object(m) => {
+                if m.contains_key("b2bchaining") {
+                    return Some(m);
+                }
+                m.values().find_map(find)
+            }
+            Value::Array(a) => a.iter().find_map(find),
+            _ => None,
+        }
+    }
+    find(v).map_or(false, |o| {
+        o.get("b2bchaining").and_then(|x| x.as_bool()) == Some(true)
+            && o.get("b2bcharging").and_then(|x| x.as_bool()) != Some(true)
     })
 }
 
@@ -247,7 +289,11 @@ pub fn fetch_replay_by_id(raw: &str, cache_dir: &Path) -> Result<(String, PathBu
     let resp = ureq::get(&url)
         .timeout(Duration::from_secs(15))
         .call()
-        .map_err(|e| format!("Failed to download replay: {e}"))?;
+        .map_err(|e| match e {
+            ureq::Error::Status(404, _) => format!("Replay {id} not found."),
+            ureq::Error::Status(code, _) => format!("Replay server error (HTTP {code})."),
+            other => format!("Couldn't reach the replay server: {}", other.kind()),
+        })?;
     let text = resp
         .into_string()
         .map_err(|e| format!("Failed to read response: {e}"))?;

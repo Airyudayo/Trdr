@@ -79,7 +79,7 @@ h1 { margin: 0; font-size: 13px; font-weight: 600; }
 .card-head-row, .encoder-head, .modal-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 
 /* Controls */
-.btn, .icon-btn, .dropdown-trigger, input[type="text"], select {
+.btn, .icon-btn, .dropdown-trigger, input[type="text"], input[type="number"], select {
   min-height: 32px; border: 1px solid var(--stroke); border-radius: 4px; background: var(--control); color: var(--text); font: inherit;
 }
 .btn { padding: 4px 12px; white-space: nowrap; cursor: pointer; }
@@ -95,6 +95,9 @@ h1 { margin: 0; font-size: 13px; font-weight: 600; }
 input[type="text"], select { width: 100%; min-width: 0; padding: 4px 10px; }
 input[type="text"] { border-bottom-color: var(--strong); }
 input[type="text"]:focus { outline: none; border-bottom: 2px solid var(--accent); }
+.win-by-field { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.win-by-field label { margin: 0; }
+.win-by-field input { width: 72px; padding: 4px 8px; text-align: center; }
 option { background: var(--flyout); color: var(--text); }
 input[type="range"], input[type="checkbox"] { accent-color: var(--accent); }
 input[type="range"] { width: 100%; }
@@ -180,6 +183,17 @@ input[type="range"] { width: 100%; }
 .brand > div:last-child, .badge { transition: opacity .15s ease; }
 
 .nav-collapsed .topbar { width: 56px; }
+/* Engine status dot on the Settings button, shown while the collapsed bar hides the badge */
+#settingsBtn { position: relative; }
+.status-dot { position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--bg); opacity: 0; transition: opacity .15s ease; pointer-events: none; }
+.status-dot.ok { background: var(--ok); }
+.status-dot.error { background: var(--danger); }
+.status-dot.busy { background: var(--accent); animation: status-pulse 1.2s ease-in-out infinite; }
+@keyframes status-pulse { 50% { opacity: .35; } }
+.nav-collapsed .status-dot { opacity: 1; }
+.nav-collapsed .topbar:not(.hold):hover .status-dot,
+.nav-collapsed .topbar:has(:focus-visible) .status-dot { opacity: 0; animation: none; }
+@media (prefers-reduced-motion: reduce) { .status-dot.busy { animation: none; } }
 .nav-collapsed .brand > div:last-child, .nav-collapsed .badge { opacity: 0; }
 .nav-collapsed .topbar:not(.hold):hover,
 .nav-collapsed .topbar:has(:focus-visible) {
@@ -300,3 +314,8 @@ input[type="range"] { width: 100%; }
 .range-row input[type="range"] { flex: 1; min-width: 0; }
 .range-step { flex: none; width: 22px; height: 22px; padding: 0; display: flex; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: inherit; font-size: 14px; line-height: 1; cursor: pointer; user-select: none; touch-action: none; }
 .range-step:hover { background: rgba(255, 255, 255, 0.08); }
+.error-toast { position: fixed; right: 16px; bottom: 16px; max-width: calc(100vw - 32px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 10px 14px; border-radius: 8px; background: #3b1d1f; border: 1px solid #a33a3f; color: #fff; font-size: 13px; z-index: 1000; cursor: pointer; opacity: 0; transform: translateY(8px); pointer-events: none; transition: opacity 0.2s, transform 0.2s; }
+.error-toast.is-visible { opacity: 1; transform: none; pointer-events: auto; }
+/* Customize tab toggles: two per row */
+.checks.checks-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
+.card-subhead { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
