@@ -13,18 +13,23 @@ By utilizing the original WebGL/PixiJS and WebAudio engines, Trdr aims to preser
 - **Clean Output** — Removes replay interface elements, including replay controls (`#replaytools`), chat, notifications, and tooltips.
 - **Customizable Rendering** — Configure resolution, frame rate, graphics quality, and other rendering options.
 - **Round Selection** — Render all rounds or select specific rounds to include in the output.
-- **Visual Customization** — Adjust background and board opacity.
-- **Custom Skins** — Supports `.ttc` configuration files or `.tpse` skin packs.(Buggy, not working for now)
+- **Visual Customization** — Adjust background, board, grid, ghost opacity, board size, particles, bloom, chromatic aberration, flashwave, bounciness, and shakiness.
+- **TETR.IO+ & Custom Skins / SFX** — Supports `.ttc` configuration files, `.tpse` packs, custom `.png` block/ghost skins (including Connected Skins), and custom SFX from `.tpse`, `.zip`, folders, or `.mp3`/`.ogg`/`.wav` files.
+- **Custom Background & BGM** — Replace TETR.IO's regular backgrounds and in-game music, with Master Volume, Stereo Width, and BGM/SFX controls.
+- **Live Clip Preview** — Preview a 3-second clip directly in the Customize tab to test visual and audio changes before rendering.
+- **Round Score Screen** — Optional TETR.IO between-round score screen for multiplayer replays with **Win By** support and **Split Round Clips**.
+- **Replay Lookup** — Import local `.ttr`/`.ttrm` files, fetch by replay ID, or search by player username.
 - **Countdown** — Includes an optional 3-2-1 countdown before gameplay begins.
 - **Offline Rendering** — TETR.IO resources are downloaded and cached during initial setup, allowing subsequent renders to work offline.
+- **Auto Update Check** — Automatically checks GitHub Releases for new versions.
 
 ---
 
 ## **Requirements**
 
-- **Electron 43** — Provides the Chromium and Node.js runtime.
-- **FFmpeg** — Handles video encoding and output.
-- **Python 3** — Required by the rendering scripts.
+- **Electron 43** — Provides the Chromium and Node.js runtime (bundled in release packages).
+- **FFmpeg** — Handles video encoding and output (bundled in Linux AppImage / required in PATH or bundled for Windows).
+- **Python 3** — Only required when running build/packaging scripts from source.
 - **Internet connection** — Required during the initial setup to download and cache TETR.IO resources.
 
 ---
@@ -33,9 +38,9 @@ By utilizing the original WebGL/PixiJS and WebAudio engines, Trdr aims to preser
 
 ### **Windows**
 
-1. Download the latest Windows ZIP package from [Releases](https://github.com/Airyudayo/tetrio-replay-renderer/releases).
+1. Download the latest Windows ZIP package from [Releases](https://github.com/Airyudayo/Trdr/releases).
 2. Extract the downloaded archive.
-3. Run `trdr.exe`.
+3. Run `Trdr.exe`.
 
 ### Linux
 
@@ -74,7 +79,11 @@ By utilizing the original WebGL/PixiJS and WebAudio engines, Trdr aims to preser
 | Round Selection | Render all rounds or select specific rounds |
 | Background Opacity | Adjust background visibility (0–100%) |
 | Board Opacity | Adjust board visibility (0–100%) |
-| Custom Skin | Load `.ttc` configurations or `.tpse` skin packs |
+| Custom Skin / TETR.IO+ | Load `.ttc` configs, `.tpse` packs, custom `.png` block/ghost skins, Connected Skins, and custom SFX (`.tpse`, `.zip`, folder, `.mp3`/`.ogg`/`.wav`) |
+| Custom Background & BGM | Replace regular TETR.IO backgrounds and in-game music |
+| Audio Controls | Master Volume, Stereo Width, BGM Volume, and SFX Volume |
+| Round Score Screen | Enable TETR.IO's between-round score screen and `Win By` (multiplayer) |
+| Split Round Clips | Export each round as a separate video file (multiplayer) |
 | Countdown | Enable or disable the 3-2-1 countdown |
 
 ---
