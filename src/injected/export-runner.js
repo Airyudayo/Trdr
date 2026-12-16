@@ -265,6 +265,12 @@ window.__runReplayExport = async function ({
     try {
       window.__trdrRebuildFilters?.();
     } catch {}
+    // Board Size (TETR.IO zoom) is applied by the layout pass that runs on resize
+    if (reuse) {
+      try {
+        window.dispatchEvent(new Event('resize'));
+      } catch {}
+    }
   }
 
   // Determine target rounds to render
@@ -1422,13 +1428,45 @@ window.__runReplayExport = async function ({
       const zenithFooterText = (document.getElementById('footer_text')?.textContent || '').trim().toUpperCase();
       const fH = isZenithTabs ? Math.round(36 * scale) : (fullFooterH > 0 && fullFooterH < height ? fullFooterH : 0);
       const fullImgScale = isZenithTabs ? (fullResultImg.width / width) : 1;
+      // Where the Full stats actually are in the capture (the page is transparent around them)
+      const contentRows = (img) => {
+        try {
+          const w = Math.max(1, Math.round(img.width / 4));
+          const h = Math.max(1, Math.round(img.height / 4));
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          const cx2 = c.getContext('2d');
+          cx2.drawImage(img, 0, 0, w, h);
+          const d = cx2.getImageData(0, 0, w, h).data;
+          let top = -1;
+          let bottom = -1;
+          for (let y = 0; y < h; y++) {
+            for (let i = y * w * 4 + 3; i < (y + 1) * w * 4; i += 4) {
+              if (d[i] > 8) {
+                if (top < 0) top = y;
+                bottom = y;
+                break;
+              }
+            }
+          }
+          return top < 0 ? null : { top: (top * img.height) / h, bottom: ((bottom + 1) * img.height) / h };
+        } catch {
+          return null;
+        }
+      };
+      const fullRows = isZenithTabs ? contentRows(fullResultImg) : null;
+      const fullMargin = Math.round(24 * scale);
+      const fullContentH = fullRows ? (fullRows.bottom - fullRows.top) / fullImgScale : 0;
+      // Fits on screen: show it centered right away instead of where the overview started
+      const fullCentered = Boolean(fullRows) && fullContentH + 2 * fullMargin <= height - fH;
       const maxScrollY = isZenithTabs
-        ? Math.max(0, Math.round(fullResultImg.height / fullImgScale) - (height - fH))
+        ? (fullCentered ? 0 : Math.max(0, Math.round(fullResultImg.height / fullImgScale) - (height - fH)))
         : (nativeResultImg ? Math.max(0, Math.round(nativeResultImg.height / (nativeResultImg.width / width)) - height) : 0);
       const overviewDur = 2.5;
       const fullPreScrollDur = isZenithTabs ? 0.35 : 0;
-      const scrollDur = isZenithTabs ? Math.max(4.0, Math.min(12.0, maxScrollY / 75)) : 0;
-      const holdEndDur = isZenithTabs ? 2.0 : 0;
+      const scrollDur = isZenithTabs && !fullCentered ? Math.max(4.0, Math.min(12.0, maxScrollY / 75)) : 0;
+      const holdEndDur = isZenithTabs ? (fullCentered ? 5.0 : 2.0) : 0;
       const resultDurationSec = isZenithTabs
         ? overviewDur + fullPreScrollDur + scrollDur + holdEndDur
         : (maxScrollY > 0 ? Math.min(14.0, 8.5 + maxScrollY / 75) : 8.5);
@@ -1567,8 +1605,15 @@ window.__runReplayExport = async function ({
           const scrollY = Math.round(maxScrollY * easeScroll);
           const srcScrollY = Math.round(scrollY * fullImgScale);
           const viewH = height - fH;
-          const srcViewH = Math.round(viewH * fullImgScale);
-          ctx.drawImage(fullResultImg, 0, srcScrollY, fullResultImg.width, srcViewH, 0, 0, width, viewH);
+          if (fullCentered) {
+            const boxH = fullContentH + 2 * fullMargin;
+            const srcY = Math.max(0, Math.round(fullRows.top - fullMargin * fullImgScale));
+            const srcH = Math.round(boxH * fullImgScale);
+            ctx.drawImage(fullResultImg, 0, srcY, fullResultImg.width, srcH, 0, Math.round((viewH - boxH) / 2), width, Math.round(boxH));
+          } else {
+            const srcViewH = Math.round(viewH * fullImgScale);
+            ctx.drawImage(fullResultImg, 0, srcScrollY, fullResultImg.width, srcViewH, 0, 0, width, viewH);
+          }
         } else if (nativeResultImg) {
           const natScale = nativeResultImg.width / width;
           let scrollY = 0;

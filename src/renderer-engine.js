@@ -481,7 +481,8 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
             await new Promise((r) => setTimeout(r, 40));
           }
           if (latestImage && !latestImage.isEmpty()) {
-            extraSlices.push({ offset, dataUrl: latestImage.toDataURL() });
+            // offset in output pixels, which is what the stitching expects (differs when the page is scaled)
+            extraSlices.push({ offset: Math.round(offset * (width / cssW)), dataUrl: latestImage.toDataURL() });
           }
         }
       }

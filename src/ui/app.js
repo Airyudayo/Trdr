@@ -353,6 +353,8 @@ const chromaRange = document.getElementById('chromaRange');
 const chromaVal = document.getElementById('chromaVal');
 const flashwaveRange = document.getElementById('flashwaveRange');
 const flashwaveVal = document.getElementById('flashwaveVal');
+const boardSizeRange = document.getElementById('boardSizeRange');
+const boardSizeVal = document.getElementById('boardSizeVal');
 const bouncinessRange = document.getElementById('bouncinessRange');
 const bouncinessVal = document.getElementById('bouncinessVal');
 const shakinessRange = document.getElementById('shakinessRange');
@@ -377,6 +379,7 @@ const rangeBindings = [
   [bloomRange, bloomVal],
   [chromaRange, chromaVal],
   [flashwaveRange, flashwaveVal],
+  [boardSizeRange, boardSizeVal],
   [bouncinessRange, bouncinessVal],
   [shakinessRange, shakinessVal],
   [bgmVolumeRange, bgmVolumeVal],
@@ -394,6 +397,7 @@ const engineValueControls = [
   ['bloom', bloomRange],
   ['chroma', chromaRange],
   ['flashwave', flashwaveRange],
+  ['boardSize', boardSizeRange],
   ['bounciness', bouncinessRange],
   ['shakiness', shakinessRange],
   ['bgmVolume', bgmVolumeRange],
@@ -491,6 +495,7 @@ resetEngineBtn.addEventListener('click', () => {
   bloomRange.value = '100';
   chromaRange.value = '50';
   flashwaveRange.value = '100';
+  boardSizeRange.value = '100';
   bouncinessRange.value = '100';
   shakinessRange.value = '100';
   bgmVolumeRange.value = '100';
@@ -1363,6 +1368,7 @@ function buildJobOptions() {
     bloom: Number(bloomRange.value) / 100,
     chroma: Number(chromaRange.value) / 100,
     flashwave: Number(flashwaveRange.value) / 100,
+    zoom: Math.max(0.5, Math.min(1.3, Number(boardSizeRange.value) / 100)),
     bounciness: Math.max(0, Math.min(2, Number(bouncinessRange.value) / 100)),
     shakiness: Math.max(0, Math.min(1.1, Number(shakinessRange.value) / 100)),
     actiontext: actionTextSelect.value,
@@ -1699,6 +1705,7 @@ for (const el of [
   bloomRange,
   chromaRange,
   flashwaveRange,
+  boardSizeRange,
   bouncinessRange,
   shakinessRange,
   bgmVolumeRange,

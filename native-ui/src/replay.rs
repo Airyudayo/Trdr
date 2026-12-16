@@ -247,7 +247,11 @@ pub fn fetch_replay_by_id(raw: &str, cache_dir: &Path) -> Result<(String, PathBu
     let resp = ureq::get(&url)
         .timeout(Duration::from_secs(15))
         .call()
-        .map_err(|e| format!("Failed to download replay: {e}"))?;
+        .map_err(|e| match e {
+            ureq::Error::Status(404, _) => format!("Replay {id} not found."),
+            ureq::Error::Status(code, _) => format!("Replay server error (HTTP {code})."),
+            other => format!("Couldn't reach the replay server: {}", other.kind()),
+        })?;
     let text = resp
         .into_string()
         .map_err(|e| format!("Failed to read response: {e}"))?;
