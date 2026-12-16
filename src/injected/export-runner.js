@@ -283,6 +283,30 @@ window.__runReplayExport = async function ({
   // Big B2B Counter (Season 1 replays): read by the patched B2B counter when a board is created
   try { window.__trdrBigB2B = native.settings?.video?.bigb2b === true; } catch {}
 
+  // Background Music (Customize > Audio): default (TETR.IO's replay music), calm / battle (one of
+  // TETR.IO's own songs, played by TETR.IO with its loop points and loudness) or custom (a file, mixed in
+  // at the end). Quick Play (Zenith) always keeps its own music.
+  const bgmMode = (() => {
+    if (isZenith) return 'default';
+    const m = String(native.settings?.video?.bgmmode || '').toLowerCase();
+    if (['default', 'calm', 'battle', 'custom'].includes(m)) return m;
+    return String(native.settings?.video?.custombgm || '').trim() ? 'custom' : 'default'; // older settings
+  })();
+  const bgmTrack = bgmMode === 'calm' || bgmMode === 'battle' ? String(native.settings?.video?.bgmtrack || '').trim() : '';
+  window.__trdrBgmAfterGame = false; // set at the last KO: from then on the winner / result music plays as usual
+  if (bgmTrack && native.audio && !native.audio.__trdrBgmWrapped) {
+    native.audio.__trdrBgmWrapped = true;
+    for (const fn of ['BgmPlaySmoothly', 'BgmPlaySmoothlyWithRandom']) {
+      const orig = native.audio[fn];
+      if (typeof orig !== 'function') continue;
+      native.audio[fn] = function (track, ...rest) {
+        const t = window.__trdrBgmTrack && !window.__trdrBgmAfterGame && track ? window.__trdrBgmTrack : track;
+        return orig.call(this, t, ...rest);
+      };
+    }
+  }
+  window.__trdrBgmTrack = bgmTrack || null;
+
   // Stereo Width lives in TETR.IO's volume settings; it arrives with the video settings
   try {
     const st = Number(native.settings?.video?.stereo);
@@ -1208,6 +1232,7 @@ window.__runReplayExport = async function ({
       }
       if (koFrame < 0 && rtWasEnabled && rt?.classList.contains('disabled')) {
         koFrame = i;
+        if (isFinalRound) window.__trdrBgmAfterGame = true;
         // last round: the music fades out on the KO (0.5 s), TETR.IO's BGM and custom BGM alike.
         // Not Zenith: its music ends itself with the ending of the part that's playing (every floor,
         // normal / reversed / expert), which TETR.IO starts when the run is over
@@ -2383,7 +2408,7 @@ window.__runReplayExport = async function ({
   const loadCustomBgm = async (sr) => {
     const p = String(native.settings?.video?.custombgm || '').trim();
     // Quick Play (Zenith) keeps its own floor-by-floor music, like the custom background
-    if (isZenith || !p || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
+    if (bgmMode !== 'custom' || isZenith || !p || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
     const cached = window.__trdrCustomBgm;
     if (cached && cached.path === p && cached.sr === sr) return cached.buffer;
     try {

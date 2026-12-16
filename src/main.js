@@ -362,7 +362,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('dialog:pick-appearance', async () => {
     const res = await dialog.showOpenDialog(mainWin, {
-      title: 'Select TETR.IO Config (.ttc) or TETR.IO PLUS (.tpse)',
+      title: 'Select TETR.IO Config (.ttc) or TETR.IO+ (.tpse)',
       filters: [{ name: 'TETR.IO Appearance', extensions: ['ttc', 'tpse'] }],
       properties: ['openFile'],
     });

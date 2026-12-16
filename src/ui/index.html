@@ -337,7 +337,7 @@
               </div>
             </div>
 
-            <div class="field">
+            <div id="customBgField" class="field">
               <label for="customBgInput">Custom Background</label>
               <div class="input-row">
                 <input id="customBgInput" type="text" readonly placeholder="TETR.IO backgrounds" />
@@ -370,12 +370,30 @@
               </div>
             </div>
 
-            <div class="field">
-              <label for="customBgmInput">Custom BGM</label>
-              <div class="input-row">
-                <input id="customBgmInput" type="text" readonly placeholder="TETR.IO music" />
-                <button id="pickCustomBgmBtn" type="button" class="btn btn-secondary">Browse</button>
-                <button id="clearCustomBgmBtn" type="button" class="btn btn-secondary">Clear</button>
+            <div id="bgmGroup">
+              <div class="field">
+                <label for="bgmModeSelect">Background Music</label>
+                <select id="bgmModeSelect">
+                  <option value="default" selected>Default</option>
+                  <option value="calm">Calm</option>
+                  <option value="battle">Battle</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+              <div id="bgmTrackField" class="field hidden">
+                <label for="bgmTrackSelect">Song</label>
+                <div class="input-row">
+                  <select id="bgmTrackSelect"></select>
+                  <button id="bgmLuckyBtn" type="button" class="btn btn-secondary">I'm Feeling Lucky</button>
+                </div>
+              </div>
+              <div id="customBgmField" class="field hidden">
+                <label for="customBgmInput">Music File</label>
+                <div class="input-row">
+                  <input id="customBgmInput" type="text" readonly placeholder="Choose an audio file" />
+                  <button id="pickCustomBgmBtn" type="button" class="btn btn-secondary">Browse</button>
+                  <button id="clearCustomBgmBtn" type="button" class="btn btn-secondary">Clear</button>
+                </div>
               </div>
             </div>
           </section>
@@ -455,15 +473,19 @@
 
         <section class="card">
           <div class="card-head-row">
-            <h2>Tetrio+</h2>
-            <label class="check" style="min-height: 0; border: 0;">
-              <input id="tpEnabledCheck" type="checkbox" checked />
-              <span>Enable</span>
-            </label>
+            <h2>TETR.IO+</h2>
+            <div class="checks tp-enable">
+              <label class="check">
+                <input id="tpEnabledCheck" type="checkbox" checked />
+                <span>Enable</span>
+              </label>
+            </div>
           </div>
 
+          <div id="tpBody">
+
           <div class="field">
-            <label for="tpTpsePath">TETR.IO PLUS Pack (.tpse, optional)</label>
+            <label for="tpTpsePath">TETR.IO+ Pack (.tpse, optional)</label>
             <div class="input-row">
               <input id="tpTpsePath" type="text" readonly placeholder="No .tpse pack loaded" />
               <button id="tpLoadTpseBtn" type="button" class="btn btn-secondary">Load .tpse</button>
@@ -471,7 +493,7 @@
             </div>
           </div>
 
-          <div class="field">
+          <div class="field tp-opt">
             <label class="check" style="min-height: 0; border: 0; margin-bottom: 4px;">
               <input id="tpSkinCheck" type="checkbox" checked />
               <span>Custom Block Skin (.png)</span>
@@ -483,7 +505,7 @@
             </div>
           </div>
 
-          <div class="field">
+          <div class="field tp-opt">
             <label class="check" style="min-height: 0; border: 0; margin-bottom: 4px;">
               <input id="tpGhostCheck" type="checkbox" checked />
               <span>Custom Ghost Skin (.png)</span>
@@ -495,7 +517,7 @@
             </div>
           </div>
 
-          <div class="field">
+          <div class="field tp-opt">
             <label class="check" style="min-height: 0; border: 0; margin-bottom: 4px;">
               <input id="tpSfxCheck" type="checkbox" checked />
               <span>Custom SFX (.tpse / .zip / .mp3 / .ogg / .wav)</span>
@@ -514,6 +536,7 @@
               <span>Connected Skin</span>
             </label>
           </div>
+          </div>
         </section>
         </div>
       </div>
@@ -530,7 +553,7 @@
           </p>
           <div class="meta-box">
             <div class="meta-row"><span>Replay Formats</span><strong>.ttr (Solo), .ttrm (Multiplayer)</strong></div>
-            <div class="meta-row"><span>Appearance Packs</span><strong>.ttc (Config), .tpse (TETR.IO PLUS)</strong></div>
+            <div class="meta-row"><span>Appearance Packs</span><strong>.ttc (Config), .tpse (TETR.IO+)</strong></div>
             <div class="meta-row"><span>Output Container</span><strong>MP4 (H.264 + AAC 192kbps, 60 FPS)</strong></div>
           </div>
         </section>

@@ -319,3 +319,13 @@ input[type="range"] { width: 100%; }
 /* Customize tab toggles: two per row */
 .checks.checks-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
 .card-subhead { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+
+/* Background Music: room between the music choice and the song / file box below it */
+#bgmGroup .field + .field { margin-top: 12px; }
+
+/* TETR.IO+ Enable: a toggle switch in the card header, without the option-row border */
+.tp-enable .check { min-height: 0; border-top: 0; gap: 10px; }
+/* TETR.IO+ skin / SFX options: room above each tick box, away from the path box before it */
+.tp-opt { margin-top: 8px; }
+/* Song list next to I'm Feeling Lucky: the list takes the room */
+#bgmTrackField .input-row select { flex: 1; min-width: 0; }

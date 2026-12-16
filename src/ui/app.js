@@ -437,6 +437,75 @@ const sirenCheck = document.getElementById('sirenCheck');
 const bigB2bCheck = document.getElementById('bigB2bCheck');
 const customBgInput = document.getElementById('customBgInput');
 const customBgmInput = document.getElementById('customBgmInput');
+const customBgField = document.getElementById('customBgField');
+const bgmGroup = document.getElementById('bgmGroup');
+const bgmModeSelect = document.getElementById('bgmModeSelect');
+const bgmTrackField = document.getElementById('bgmTrackField');
+const bgmTrackSelect = document.getElementById('bgmTrackSelect');
+const customBgmField = document.getElementById('customBgmField');
+// TETR.IO's own in-game music (its CALM / BATTLE lists): [id, title]. TETR.IO plays them with their
+// loop points, and downloads a song the first time it's used.
+const BGM_TRACKS = {
+  calm: [
+    ["kaze-no-sanpomichi", "WIND TRAIL \u2014 CHIKA"],
+    ["honemi-ni-shimiiru-karasukaze", "PIERCING WIND \u2014 KVK"],
+    ["inorimichite", "INORIMICHITE \u2014 CHIKA"],
+    ["muscat-to-shiroi-osara", "MUSCAT AND WHITE DISHES \u2014 TAKAHASHI TAKASHI"],
+    ["natsuzora-to-syukudai", "SUMMER SKY AND HOMEWORK \u2014 TAKAHASHI TAKASHI"],
+    ["akindo", "AKINDO \u2014 CHIKA"],
+    ["yoru-no-niji", "RAINBOW OF THE NIGHT \u2014 AIBA MAKOTO"],
+    ["akai-tsuchi-wo-funde", "STEP ON THE SCARLET SOIL \u2014 KAMOKING"],
+    ["burari-tokyo", "HANGING OUT IN TOKYO \u2014 MEESAN"],
+    ["prism", "PRISM \u2014 AIBA MAKOTO"],
+    ["fuyu-no-jinkoueisei", "WINTER SATELLITE \u2014 SUDO MIKADUKI"],
+    ["hatsuyuki", "FIRST SNOW \u2014 YOSHI"],
+    ["kansen-gairo", "MAIN STREET \u2014 CHIKA"],
+    ["21seiki-no-hitobito", "TWENTY-FIRST CENTURY PEOPLE \u2014 OMEGANE"],
+    ["haru-wo-machinagara", "WAITING FOR SPRING TO COME \u2014 OMEGANE"],
+    ["go-go-go-summer", "GO GO GO SUMMER \u2014 NOBUHAMU"],
+    ["sasurai-no-hitoritabi", "LONELY JOURNEY \u2014 NAOKI HIRAI"],
+    ["wakana", "YOUNG LEAVES \u2014 CHIKA"],
+    ["zange-no-ma", "CONFESSION \u2014 OMEGANE"],
+    ["subarashii-nichijou", "AMAZING EVERYDAY \u2014 TSUTOMU"],
+    ["asphalt", "ASPHALT \u2014 CHIKA"],
+    ["madobe-no-hidamari", "BY THE SUNLIT WINDOW \u2014 CHIKA"],
+    ["minamoto", "ORIGIN \u2014 CHIKA"],
+    ["sora-no-sakura", "CHERRY BLOSSOM SEASON \u2014 CHIKA"],
+    ["suiu", "RAINDROPS \u2014 CHIKA"],
+    ["freshherb-wreath-wo-genkan-ni", "ENTRANCE WREATH \u2014 CHIKA"]
+  ],
+  battle: [
+    ["back-water", "BACKWATER \u2014 KAMOKING"],
+    ["burning-heart", "BURNING HEART \u2014 KAMOKING"],
+    ["hayate-no-sei", "STORM SPIRIT \u2014 KAMOKING"],
+    ["ice-eyes", "ICE EYES \u2014 KAMOKING"],
+    ["ima-koso", "THE TIME IS NOW \u2014 TOMOKI"],
+    ["risky-area", "RISKY AREA \u2014 MIKIYA KOMABA"],
+    ["chiheisen-wo-koete", "OVER THE HORIZON \u2014 KAMOKING"],
+    ["moyase-toushi-yobisamase-tamashii", "BURNING SPIRIT, AWAKENING SOUL \u2014 KAMOKING"],
+    ["naraku-heno-abyssmaze", "MAZE OF THE ABYSS \u2014 KAMOKING"],
+    ["samurai-sword", "SAMURAI SWORD \u2014 KAMOKING"],
+    ["super-machine-soul", "SUPER MACHINE SOUL \u2014 KAMOKING"],
+    ["uchuu-5239", "UNIVERSE 5239 \u2014 KAMOKING"],
+    ["ultra-super-heros", "ULTRA SUPER HEROES \u2014 KAMOKING"]
+  ],
+};
+function fillBgmTracks(mode, keepId) {
+  const list = BGM_TRACKS[mode] || [];
+  bgmTrackSelect.innerHTML = '';
+  for (const [id, title] of list) {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = title;
+    bgmTrackSelect.appendChild(o);
+  }
+  if (keepId && list.some(([id]) => id === keepId)) bgmTrackSelect.value = keepId;
+}
+function syncBgmUi() {
+  const mode = bgmModeSelect.value;
+  bgmTrackField.classList.toggle('hidden', mode !== 'calm' && mode !== 'battle');
+  customBgmField.classList.toggle('hidden', mode !== 'custom');
+}
 const fireCheck = document.getElementById('fireCheck');
 const spinCheck = document.getElementById('spinCheck');
 const resetEngineBtn = document.getElementById('resetEngineBtn');
@@ -480,6 +549,8 @@ const engineValueControls = [
   ['actionText', actionTextSelect],
   ['customBg', customBgInput],
   ['customBgm', customBgmInput],
+  ['bgmMode', bgmModeSelect],
+  ['bgmTrack', bgmTrackSelect],
 ];
 const engineCheckControls = [
   ['colorShadow', colorShadowCheck],
@@ -530,6 +601,10 @@ function loadEngineConfig() {
           // TETR.IO's own values are all / some / off
           const legacy = { onlyimportant: 'some', none: 'off' };
           el.value = legacy[data[key]] || String(data[key]);
+        } else if (key === 'bgmMode') {
+          el.value = ['default', 'calm', 'battle', 'custom'].includes(data[key]) ? data[key] : 'default';
+        } else if (key === 'bgmTrack') {
+          fillBgmTracks(bgmModeSelect.value, String(data[key]));
         } else if (key === 'shakiness') {
           el.value = String(Math.max(0, Math.min(110, Number(data[key]) || 0)));
         } else if (key === 'particles') {
@@ -546,6 +621,8 @@ function loadEngineConfig() {
     for (const [key, el] of engineCheckControls) {
       if (typeof data[key] === 'boolean') el.checked = data[key];
     }
+    // settings from before Background Music: a chosen file means Custom
+    if (data.bgmMode === undefined && String(data.customBgm || '').trim()) bgmModeSelect.value = 'custom';
     for (const [input, label] of rangeBindings) {
       label.textContent = `${input.value}%`;
     }
@@ -568,6 +645,26 @@ for (const [, el] of [
 }
 
 loadEngineConfig();
+if (!bgmTrackSelect.options.length) fillBgmTracks(bgmModeSelect.value);
+syncBgmUi();
+bgmModeSelect.addEventListener('change', () => {
+  fillBgmTracks(bgmModeSelect.value);
+  syncBgmUi();
+  saveEngineConfig();
+  scheduleClip();
+});
+bgmTrackSelect.addEventListener('change', () => {
+  saveEngineConfig();
+  scheduleClip();
+});
+// I'm Feeling Lucky: a random song from the current list (Calm or Battle), never the one already picked
+document.getElementById('bgmLuckyBtn')?.addEventListener('click', () => {
+  const ids = [...bgmTrackSelect.options].map((o) => o.value).filter((v) => v !== bgmTrackSelect.value);
+  if (!ids.length) return;
+  bgmTrackSelect.value = ids[Math.floor(Math.random() * ids.length)];
+  saveEngineConfig();
+  scheduleClip();
+});
 
 // Render tab & toggles that apply to every replay: remembered between app launches.
 // Saved only on the user's own changes; per-replay locks (Quick Play, singleplayer) don't overwrite them.
@@ -649,6 +746,9 @@ resetEngineBtn.addEventListener('click', () => {
   bigB2bCheck.checked = false;
   customBgInput.value = '';
   customBgmInput.value = '';
+  bgmModeSelect.value = 'default';
+  fillBgmTracks('default');
+  syncBgmUi();
   for (const [input, label] of rangeBindings) {
     label.textContent = `${input.value}%`;
   }
@@ -836,6 +936,9 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     const modeLower = String(info.mode || '').toLowerCase();
     const isQp2 = modeLower === 'zenith' || modeLower === 'zenithex';
     applyQpBackgroundDefault(isQp2);
+    // Quick Play keeps its own tower background and music: hide both choices
+    customBgField?.classList.toggle('hidden', isQp2);
+    bgmGroup?.classList.toggle('hidden', isQp2);
     countdownLockedByMode = isQp2;
     if (isQp2) {
       countdownCheck.checked = false;
@@ -1567,6 +1670,9 @@ function buildJobOptions() {
     // file paths, read by the engine (background: not used in Quick Play)
     custombg: customBgInput.value.trim(),
     custombgm: customBgmInput.value.trim(),
+    // Background Music: default / calm / battle (bgmtrack = TETR.IO song id) / custom (custombgm file)
+    bgmmode: bgmModeSelect.value,
+    bgmtrack: bgmTrackSelect.value || '',
   };
   return {
     replayPath: selectedReplayPath,
@@ -1838,11 +1944,10 @@ async function showClip(url) {
   const info = clipEl('clipInfo');
   if (info) {
     const where = clipState.info?.singleplayer ? '' : `Round ${clipState.round} · `;
-    info.textContent = `${where}${clipState.startSec.toFixed(1)}s → ${(clipState.startSec + CLIP_DUR_SEC).toFixed(1)}s · 720p · 30 FPS · press play to watch again`;
+    info.textContent = `${where}${clipState.startSec.toFixed(1)}s → ${(clipState.startSec + CLIP_DUR_SEC).toFixed(1)}s · 720p · 30 FPS · press play to watch`;
   }
-  // only play when the Customize tab is open; otherwise wait until the user comes back to it
-  if (document.querySelector('.tab-btn.active')?.dataset.tab === 'engine') playClipVideo();
-  else clipState.pendingPlay = true;
+  // a finished preview waits on its first frame with the play button; it doesn't start by itself
+  clipState.pendingPlay = false;
   updateClipUi();
 }
 
@@ -2095,6 +2200,13 @@ for (const el of [tpEnabledCheck, tpSkinCheck, tpGhostCheck, tpConnectedSkinChec
   el?.addEventListener('change', onTetrioPlusChanged);
 }
 
+// TETR.IO+ options only show while it's enabled
+function syncTetrioPlusBody() {
+  document.getElementById('tpBody')?.classList.toggle('hidden', !tpEnabledCheck?.checked);
+}
+tpEnabledCheck?.addEventListener('change', syncTetrioPlusBody);
+syncTetrioPlusBody();
+
 for (const [pickBtn, clearBtn, inputEl, kind] of [
   [tpLoadTpseBtn, tpClearTpseBtn, tpTpsePath, 'tpse'],
   [tpSkinPickBtn, tpSkinClearBtn, tpSkinPath, 'image'],
@@ -2210,6 +2322,7 @@ renderBtn.addEventListener('click', async () => {
     statusText.textContent = `Done! Saved ${res.frames} frames (${res.durationSec.toFixed(1)}s).`;
     openFolderBtn.classList.remove('hidden');
     playRenderDoneSound();
+    window.api.windowAction?.('attention');
   } catch (err) {
     encoderBadge.textContent = 'STOPPED';
     encoderBadge.classList.remove('live');

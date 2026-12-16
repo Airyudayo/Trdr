@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::WindowBuilder;
+use tao::window::{UserAttentionType, WindowBuilder};
 use worker::{RenderJob, WorkerEvent};
 use wry::http::Response;
 use wry::{DragDropEvent, WebViewBuilder};
@@ -434,7 +434,7 @@ fn handle_ipc_request(
         "pickAppearance" => {
             std::thread::spawn(move || {
                 let path = rfd::FileDialog::new()
-                    .set_title("Select TETR.IO Config (.ttc) or TETR.IO PLUS (.tpse)")
+                    .set_title("Select TETR.IO Config (.ttc) or TETR.IO+ (.tpse)")
                     .add_filter("TETR.IO Appearance", &["ttc", "tpse"])
                     .pick_file()
                     .map(|p| Value::String(p.to_string_lossy().to_string()))
@@ -483,8 +483,8 @@ fn handle_ipc_request(
                         .set_title("Select Custom BGM Audio (OGG / MP3 / WAV / FLAC)")
                         .add_filter("Audio", &["ogg", "mp3", "wav", "flac"]),
                     _ => dlg
-                        .set_title("Select TETR.IO PLUS Pack (.tpse)")
-                        .add_filter("TETR.IO PLUS Pack", &["tpse"]),
+                        .set_title("Select TETR.IO+ Pack (.tpse)")
+                        .add_filter("TETR.IO+ Pack", &["tpse"]),
                 };
                 let path = dlg
                     .pick_file()
@@ -828,6 +828,12 @@ fn main() -> wry::Result<()> {
                     }
                     "minimize" => {
                         window.set_minimized(true);
+                    }
+                    // render finished: flash the taskbar button until the user comes back to Trdr
+                    "attention" => {
+                        if !window.is_focused() {
+                            window.request_user_attention(Some(UserAttentionType::Informational));
+                        }
                     }
                     "maximize" => {
                         window.set_maximized(!window.is_maximized());
