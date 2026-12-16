@@ -259,10 +259,10 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'b2b_stuck_surge_position'
   );
 
-  // 15. Bigger B2B counter for Season 1 rules (chaining, no surge)
+  // 15. Bigger B2B counter for Season 1 rules (chaining, no surge); the Big B2B Counter toggle turns it off
   replaceOne(
     /(new \w+\.generic\.ns\.b2b\(this,\{texture:new (\w+)\.Texture\(t,new \2\.Rectangle\(2,214,92,92\)\),font_opts:\{\},size:)22(,y:220\}\))/,
-    (m) => `${m[1]}(this.S.setoptions.b2bchaining&&!this.S.setoptions.b2bcharging?30:22)${m[3]}`,
+    (m) => `${m[1]}(this.S.setoptions.b2bchaining&&!this.S.setoptions.b2bcharging&&window.__trdrBigB2B===true?30:22)${m[3]}`,
     'b2b_season1_size'
   );
 

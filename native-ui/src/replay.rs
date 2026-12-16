@@ -16,6 +16,8 @@ pub struct ReplayInfo {
     pub total_frames: u64,
     pub estimated_seconds: u64,
     pub round_frames: Vec<u64>,
+    /// Season 1 rules: B2B chaining without surge (charging)
+    pub season1: bool,
 }
 
 pub fn get_cache_dir() -> PathBuf {
@@ -212,6 +214,27 @@ pub fn inspect_replay(path: &Path) -> Result<ReplayInfo, String> {
         total_frames,
         estimated_seconds,
         round_frames,
+        season1: !singleplayer && is_season1(&v),
+    })
+}
+
+/// First game options object in the replay (has b2bchaining) -> chaining on, charging off
+fn is_season1(v: &Value) -> bool {
+    fn find(v: &Value) -> Option<&serde_json::Map<String, Value>> {
+        match v {
+            Value::Object(m) => {
+                if m.contains_key("b2bchaining") {
+                    return Some(m);
+                }
+                m.values().find_map(find)
+            }
+            Value::Array(a) => a.iter().find_map(find),
+            _ => None,
+        }
+    }
+    find(v).map_or(false, |o| {
+        o.get("b2bchaining").and_then(|x| x.as_bool()) == Some(true)
+            && o.get("b2bcharging").and_then(|x| x.as_bool()) != Some(true)
     })
 }
 

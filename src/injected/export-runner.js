@@ -272,6 +272,14 @@ window.__runReplayExport = async function ({
       } catch {}
     }
   }
+  // Big B2B Counter (Season 1 replays): read by the patched B2B counter when a board is created
+  try { window.__trdrBigB2B = native.settings?.video?.bigb2b === true; } catch {}
+
+  // Stereo Width lives in TETR.IO's volume settings; it arrives with the video settings
+  try {
+    const st = Number(native.settings?.video?.stereo);
+    if (Number.isFinite(st) && native.settings?.volume) native.settings.volume.stereo = Math.max(0, Math.min(1, st));
+  } catch {}
 
   // Determine target rounds to render
   const targetRounds =

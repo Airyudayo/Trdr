@@ -180,6 +180,17 @@ input[type="range"] { width: 100%; }
 .brand > div:last-child, .badge { transition: opacity .15s ease; }
 
 .nav-collapsed .topbar { width: 56px; }
+/* Engine status dot on the Settings button, shown while the collapsed bar hides the badge */
+#settingsBtn { position: relative; }
+.status-dot { position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--bg); opacity: 0; transition: opacity .15s ease; pointer-events: none; }
+.status-dot.ok { background: var(--ok); }
+.status-dot.error { background: var(--danger); }
+.status-dot.busy { background: var(--accent); animation: status-pulse 1.2s ease-in-out infinite; }
+@keyframes status-pulse { 50% { opacity: .35; } }
+.nav-collapsed .status-dot { opacity: 1; }
+.nav-collapsed .topbar:not(.hold):hover .status-dot,
+.nav-collapsed .topbar:has(:focus-visible) .status-dot { opacity: 0; animation: none; }
+@media (prefers-reduced-motion: reduce) { .status-dot.busy { animation: none; } }
 .nav-collapsed .brand > div:last-child, .nav-collapsed .badge { opacity: 0; }
 .nav-collapsed .topbar:not(.hold):hover,
 .nav-collapsed .topbar:has(:focus-visible) {
@@ -304,3 +315,4 @@ input[type="range"] { width: 100%; }
 .error-toast.is-visible { opacity: 1; transform: none; pointer-events: auto; }
 /* Customize tab toggles: two per row */
 .checks.checks-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
+.card-subhead { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
