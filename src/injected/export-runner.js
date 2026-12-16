@@ -1208,8 +1208,10 @@ window.__runReplayExport = async function ({
       }
       if (koFrame < 0 && rtWasEnabled && rt?.classList.contains('disabled')) {
         koFrame = i;
-        // last round: the music fades out on the KO (0.5 s), TETR.IO's BGM and custom BGM alike
-        if (isFinalRound && !clip && (shouldShowWinnerScreen || shouldShowResultScreen)) {
+        // last round: the music fades out on the KO (0.5 s), TETR.IO's BGM and custom BGM alike.
+        // Not Zenith: its music ends itself with the ending of the part that's playing (every floor,
+        // normal / reversed / expert), which TETR.IO starts when the run is over
+        if (isFinalRound && !clip && !isZenith && (shouldShowWinnerScreen || shouldShowResultScreen)) {
           try { (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.5); } catch {}
           customBgmEndFrame = encodedCount + Math.round(0.5 * fps);
         }
