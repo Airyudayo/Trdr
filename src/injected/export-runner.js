@@ -30,7 +30,7 @@ window.__runReplayExport = async function ({
   window.__disableReplayCountdown = Boolean(isZenith);
   // Round Score Screen: the replay waits until the score screen is over (1.5 s + about 5 s after the KO) before
   // the next round, so the KO / winner-board animation plays out underneath it like in a live match
-  window.__trdrNextRoundDelay = roundScreen && !clip ? 6467 : 0;
+  window.__trdrNextRoundDelay = roundScreen && !clip ? 6433 : 0;
   // sounds left out of the render (by name); 'boardappear' after a Round Score Screen
   window.__trdrMuteSfx = new Set();
   window.__trdrMuteWindow = null;
@@ -665,6 +665,7 @@ window.__runReplayExport = async function ({
   };
   // the halves start sliding out 3.95 s in (matched frame by frame against TETR.IO)
   const SS_OUT = 3.95;
+  const SS_START = 1.5 + 2 / 60; // seconds after the KO
   const drawScoreslide = (t, before, after, side) => {
     const W = width;
     const H = height;
@@ -1284,20 +1285,20 @@ window.__runReplayExport = async function ({
         }
       }
 
-      // Round Score Screen: 1.5 s after the KO, drawn over the live game (the replay waits for it to finish)
+      // Round Score Screen: SS_START after the KO, drawn over the live game (the replay waits for it to finish)
       if (
         roundScreen && autoNext && !isFinalRound && !clip && !singleplayer && scoreboard &&
-        !roundScreenDone && koFrame >= 0 && (i - koFrame) / fps >= 1.5
+        !roundScreenDone && koFrame >= 0 && (i - koFrame) / fps >= SS_START
       ) {
         roundScreenDone = true;
         roundScoreRun = await startRoundScore(roundNum);
         roundScoreRun.startI = i;
         // the next round's boards come in without TETR.IO's board-appear whoosh
         window.__trdrMuteSfx.add('boardappear');
-        // and nothing but the countdown while the next round's boards come in (it starts about 4.97 s from now)
+        // and nothing but the countdown while the next round's boards come in (it starts about 4.9 s from now)
         // after a score screen the boards settle for a moment before the countdown, like a live match
-        window.__trdrPrecountdown = 1000;
-        window.__trdrMuteWindow = [window.__timeline.seconds + 4.9, window.__timeline.seconds + 6.6];
+        window.__trdrPrecountdown = 1033;
+        window.__trdrMuteWindow = [window.__timeline.seconds + 4.75, window.__timeline.seconds + 6.6];
         skipRoundFlash = true;
       }
 
@@ -1359,7 +1360,7 @@ window.__runReplayExport = async function ({
             flashSide: scoreboard.final.winnerSide,
             flashElapsedSec: sinceKo - 1,
           });
-        } else if (roundScreen && autoNext && !isFinalRound && !clip && koFrame >= 0 && sinceKo >= 1.5) {
+        } else if (roundScreen && autoNext && !isFinalRound && !clip && koFrame >= 0 && sinceKo >= SS_START) {
           // Round Score Screen: the bar shows the new score as soon as the score screen appears (no flash)
           const nx = scoreboard.perRound?.[roundNum] || scores;
           drawMatchScoreboard({ s1: nx.s1, s2: nx.s2, flashSide: 0 });
