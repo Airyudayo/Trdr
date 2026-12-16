@@ -535,10 +535,11 @@ async function renderReplay({
   showResultScreen = true,
   splitRounds = false,
   clip = null,
+  swapSides = false,
   signal = null,
   onProgress = () => { },
 }) {
-  const parsed = await readReplay(replayPath);
+  const parsed = await readReplay(replayPath, { swapSides: Boolean(swapSides) });
   const modeLower = String(parsed.mode || '').toLowerCase();
   const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
   const countdownAllowed = !isZenith;
@@ -941,7 +942,7 @@ function createClipServer({ cacheDir, emit }) {
   };
 
   const openSession = async (opts, key, progress) => {
-    const parsed = await readReplay(opts.replayPath);
+    const parsed = await readReplay(opts.replayPath, { swapSides: Boolean(opts.swapSides) });
     const modeLower = String(parsed.mode || '').toLowerCase();
     const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
     const appearance = opts.appearancePath ? await readAppearanceFile(opts.appearancePath) : null;
@@ -1036,7 +1037,7 @@ function createClipServer({ cacheDir, emit }) {
     const opts = msg.options || {};
     const id = msg.id;
     const progress = (p) => emit({ type: 'clip-progress', id, stage: p.stage, progress: p.progress });
-    const key = JSON.stringify([opts.replayPath, opts.graphicsPreset || 'high', opts.appearancePath || '']);
+    const key = JSON.stringify([opts.replayPath, opts.graphicsPreset || 'high', opts.appearancePath || '', Boolean(opts.swapSides)]);
     if (!session || session.key !== key) {
       await closeSession();
       await openSession(opts, key, progress);

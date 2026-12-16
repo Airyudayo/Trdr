@@ -125,6 +125,7 @@ fn parse_render_job(opts: &Value) -> RenderJob {
         show_header: opts.get("showHeader").and_then(|b| b.as_bool()).unwrap_or(false),
         split_rounds: opts.get("splitRounds").and_then(|b| b.as_bool()).unwrap_or(false),
         clip: opts.get("clip").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        swap_sides: opts.get("swapSides").and_then(|b| b.as_bool()).unwrap_or(false),
     }
 }
 

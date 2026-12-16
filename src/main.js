@@ -47,6 +47,7 @@ function parseCliArgs(argv) {
     splitRounds: false,
     clip: null,
     clipServer: false,
+    swapSides: false,
     setupOnly: false,
     json: false,
   };
@@ -88,6 +89,7 @@ function parseCliArgs(argv) {
     else if (a === '--header') opts.header = true;
     else if (a === '--split-rounds') opts.splitRounds = true;
     else if (a === '--clip-server') opts.clipServer = true;
+    else if (a === '--swap-sides') opts.swapSides = true;
     else if (a === '--clip') {
       // --clip <round>:<startSec>:<durSec>
       const [r, s, d] = String(rest[++i] || '').split(':').map(Number);
@@ -129,6 +131,7 @@ Options:
   --no-scoreboard     Hide match scoreboard overlay
   --header            Draw minimal match info header bar
   --split-rounds      Also export individual round clips
+  --swap-sides        Put the second player's board on the left (TETR.IO puts the winner on the left)
 `);
     app.quit(0);
     return;
@@ -228,6 +231,7 @@ Options:
     showResultScreen: opts.resultScreen,
     splitRounds: opts.clip ? false : opts.splitRounds,
     clip: opts.clip,
+    swapSides: opts.swapSides,
     onProgress: (p) => {
       if (opts.json) {
         const now = Date.now();
