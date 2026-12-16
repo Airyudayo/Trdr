@@ -1734,8 +1734,6 @@ window.__runReplayExport = async function ({
         } catch { }
       }
       try {
-        // the score jingle belongs to solo results; after a Versus / TL winner screen it's left out
-        if (singleplayer) native.audio?.SePlay?.('showscore');
         if (deferredResultBgm) {
           if (deferredResultBgmIsRandom) {
             native.audio?.BgmPlaySmoothlyWithRandom?.(deferredResultBgm);
