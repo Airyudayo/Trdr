@@ -7,7 +7,7 @@ const { BrowserWindow, session, ipcMain } = require('electron');
 const session_ = session;
 const { installOfflineClientProtocol, hasPreparedClient, prepareClient, ensureFfmpeg } = require('./client-cache');
 const { HIDE_REPLAY_UI_CSS } = require('./client-patcher');
-const { readReplay, readAppearanceFile, parseRoundSelection } = require('./replay');
+const { readReplay, buildTetrioPlusAppearance, parseRoundSelection } = require('./replay');
 
 function getFfmpegPath(cacheDir = null) {
   const binName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
@@ -526,6 +526,7 @@ async function renderReplay({
   bgmVolume = 1,
   sfxVolume = 1,
   engineSettings = null,
+  tetrioPlus = null,
   countdown = false,
   firstRoundCountdown = true,
   showProfile = true,
@@ -551,7 +552,7 @@ async function renderReplay({
   const effectiveCountdown = countdownAllowed ? Boolean(countdown) || useRoundScreen : false;
   const effectiveFirstRoundCountdown = countdownAllowed ? Boolean(firstRoundCountdown) : false;
   const effectiveScoreboard = !parsed.singleplayer && Boolean(showScoreboard);
-  const appearance = appearancePath ? await readAppearanceFile(appearancePath) : null;
+  const appearance = await buildTetrioPlusAppearance({ appearancePath, tetrioPlus });
   const clipRound = clip && !parsed.singleplayer
     ? Math.max(1, Math.min(parsed.roundCount, Math.round(Number(clip.round)) || 1))
     : null;
@@ -640,6 +641,14 @@ async function renderReplay({
   const videoOverrides = { ...(engineSettings || {}) };
   if (videoOverrides.actiontext === 'onlyimportant') videoOverrides.actiontext = 'some';
   else if (videoOverrides.actiontext === 'none') videoOverrides.actiontext = 'off';
+  if (typeof videoOverrides.particles === 'number' && Number.isFinite(videoOverrides.particles)) {
+    videoOverrides.particles = Math.max(0.1, Math.min(1.5, videoOverrides.particles));
+  }
+  for (const k of ['bloom', 'chroma', 'flashwave']) {
+    if (typeof videoOverrides[k] === 'number' && Number.isFinite(videoOverrides[k])) {
+      videoOverrides[k] = Math.max(0, Math.min(2, videoOverrides[k]));
+    }
+  }
   if (typeof videoOverrides.bounciness === 'number' && Number.isFinite(videoOverrides.bounciness)) {
     videoOverrides.bounciness = Math.max(0, Math.min(2, videoOverrides.bounciness));
   }
@@ -932,6 +941,14 @@ function buildVideoOverrides({ engineSettings = null, bgOpacity = 100, boardOpac
   const videoOverrides = { ...(engineSettings || {}) };
   if (videoOverrides.actiontext === 'onlyimportant') videoOverrides.actiontext = 'some';
   else if (videoOverrides.actiontext === 'none') videoOverrides.actiontext = 'off';
+  if (typeof videoOverrides.particles === 'number' && Number.isFinite(videoOverrides.particles)) {
+    videoOverrides.particles = Math.max(0.1, Math.min(1.5, videoOverrides.particles));
+  }
+  for (const k of ['bloom', 'chroma', 'flashwave']) {
+    if (typeof videoOverrides[k] === 'number' && Number.isFinite(videoOverrides[k])) {
+      videoOverrides[k] = Math.max(0, Math.min(2, videoOverrides[k]));
+    }
+  }
   if (typeof videoOverrides.bounciness === 'number' && Number.isFinite(videoOverrides.bounciness)) {
     videoOverrides.bounciness = Math.max(0, Math.min(2, videoOverrides.bounciness));
   }
@@ -976,7 +993,10 @@ function createClipServer({ cacheDir, emit }) {
     const parsed = await readReplay(opts.replayPath, { swapSides: Boolean(opts.swapSides) });
     const modeLower = String(parsed.mode || '').toLowerCase();
     const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
-    const appearance = opts.appearancePath ? await readAppearanceFile(opts.appearancePath) : null;
+    const appearance = await buildTetrioPlusAppearance({
+      appearancePath: opts.appearancePath || '',
+      tetrioPlus: opts.tetrioPlus || null,
+    });
     if (!(await hasPreparedClient(cacheDir))) {
       progress({ stage: 'First-time setup: downloading TETR.IO client...', progress: 0.02 });
       await prepareClient({ cacheDir, replayPath: opts.replayPath, onProgress: progress });
@@ -1069,7 +1089,7 @@ function createClipServer({ cacheDir, emit }) {
     const opts = msg.options || {};
     const id = msg.id;
     const progress = (p) => emit({ type: 'clip-progress', id, stage: p.stage, progress: p.progress });
-    const key = JSON.stringify([opts.replayPath, opts.graphicsPreset || 'high', opts.appearancePath || '', Boolean(opts.swapSides), String(opts.engineSettings?.custombg || '')]);
+    const key = JSON.stringify([opts.replayPath, opts.graphicsPreset || 'high', opts.appearancePath || '', Boolean(opts.swapSides), String(opts.engineSettings?.custombg || ''), opts.tetrioPlus || null]);
     if (!session || session.key !== key) {
       await closeSession();
       await openSession(opts, key, progress);

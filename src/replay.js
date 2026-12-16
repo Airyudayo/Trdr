@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 /**
  * Parse a .ttr (singleplayer) or .ttrm (multiplayer) TETR.IO replay file.
@@ -189,19 +190,45 @@ async function readAppearanceFile(filePath) {
     };
 
     const skinMap = {
-      skin: '/res/skins/minos/tetrio.png',
-      ghost: '/res/skins/ghost/tetrio.png',
-      skinAnim: '/res/skins/minos/connected.png',
-      ghostAnim: '/res/skins/ghost/connected.png',
+      skin: ['/res/skins/minos/tetrio.png', '/res/skins/minos/tetrio.2x.png'],
+      ghost: ['/res/skins/ghost/tetrio.png', '/res/skins/ghost/tetrio.2x.png'],
+      skinAnim: ['/res/skins/minos/connected.png', '/res/skins/minos/connected.2x.png'],
+      ghostAnim: ['/res/skins/ghost/connected.png', '/res/skins/ghost/connected.2x.png'],
     };
-    for (const [key, urlPath] of Object.entries(skinMap)) {
+    for (const [key, urlPaths] of Object.entries(skinMap)) {
       const decoded = decodeDataUrl(data[key]);
-      if (decoded) assets[urlPath] = decoded;
+      if (decoded) {
+        for (const urlPath of urlPaths) assets[urlPath] = decoded;
+      }
     }
 
+    let bgOverride = null;
     if (Array.isArray(data.backgrounds) && data.backgrounds.length > 0) {
       const bg = decodeDataUrl(data.backgrounds[0]?.data || data.backgrounds[0]);
-      if (bg) assets['/res/bg/1.jpg'] = bg;
+      if (bg) {
+        assets['/res/bg/1.jpg'] = bg;
+        bgOverride = bg;
+      }
+    }
+
+    let bgmOverride = null;
+    if (Array.isArray(data.music) && data.music.length > 0) {
+      const firstMusic = data.music[0];
+      const bgm = decodeDataUrl(firstMusic?.data || firstMusic?.src || firstMusic);
+      if (bgm) bgmOverride = bgm;
+    }
+
+    let sfxAtlas = null;
+    if (typeof data.customSounds === 'string' && data.customSoundAtlas && typeof data.customSoundAtlas === 'object') {
+      sfxAtlas = {
+        atlasDataUrl: data.customSounds,
+        sprites: data.customSoundAtlas,
+      };
+    } else if (typeof data.customSoundAtlas === 'string' && data.customSounds && typeof data.customSounds === 'object') {
+      sfxAtlas = {
+        atlasDataUrl: data.customSoundAtlas,
+        sprites: data.customSounds,
+      };
     }
 
     return {
@@ -209,10 +236,310 @@ async function readAppearanceFile(filePath) {
       video: null,
       audio: null,
       assets,
+      bgOverride,
+      bgmOverride,
+      sfxAtlas,
     };
   }
 
   throw new Error(`Unsupported appearance file format: ${ext} (expected .ttc or .tpse)`);
+}
+
+function guessContentType(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.ogg') return 'audio/ogg';
+  if (ext === '.mp3') return 'audio/mpeg';
+  if (ext === '.wav') return 'audio/wav';
+  if (ext === '.flac') return 'audio/flac';
+  return 'application/octet-stream';
+}
+
+async function readBinaryAsset(filePath) {
+  if (!filePath) return null;
+  const absPath = path.resolve(filePath);
+  const body = await fs.readFile(absPath);
+  return { contentType: guessContentType(absPath), body };
+}
+
+function convertStripSkinToTetrioSheet(pngBuffer, targetSize) {
+  try {
+    const { nativeImage } = require('electron');
+    const srcImg = nativeImage.createFromBuffer(pngBuffer);
+    const { width: sw, height: sh } = srcImg.getSize();
+    // Detect horizontal 12-tile strip (e.g. 372x30)
+    if (!sw || !sh || sw < sh * 10 || sw > sh * 14) return null;
+    const src = srcImg.toBitmap(); // BGRA
+    const strideX = sw === 372 && sh === 30 ? 31 : Math.floor(sw / 12);
+    const tileW = Math.min(sh, strideX);
+    const tileH = sh;
+
+    const uhd = targetSize >= 512;
+    const outW = uhd ? 512 : 256;
+    const outH = outW;
+    const a = uhd ? 92 : 46;
+    const r = uhd ? 2 : 1;
+    const cellStride = a + 2 * r;
+    const dst = Buffer.alloc(outW * outH * 4, 0);
+
+    // Map 12-tile strip indices -> TETR.IO 5x5 simple grid [col, row]
+    // 0:Z, 1:L, 2:O, 3:S, 4:I, 5:J, 6:T, 8:gb, 9:d, 10:gbd
+    const mapping = [
+      [0, 0, 0],
+      [1, 1, 0],
+      [2, 2, 0],
+      [3, 3, 0],
+      [4, 4, 0],
+      [5, 0, 1],
+      [6, 1, 1],
+      [9, 2, 1],
+      [8, 3, 1],
+      [10, 4, 1],
+    ];
+
+    for (const [tileIdx, col, row] of mapping) {
+      const sx0 = tileIdx * strideX;
+      const dx0 = r + col * cellStride;
+      const dy0 = r + row * cellStride;
+      for (let dy = -r; dy < a + r; dy++) {
+        const clampedY = Math.max(0, Math.min(a - 1, dy));
+        const sy = Math.min(tileH - 1, Math.floor(((clampedY + 0.5) * tileH) / a));
+        const outY = dy0 + dy;
+        for (let dx = -r; dx < a + r; dx++) {
+          const clampedX = Math.max(0, Math.min(a - 1, dx));
+          const sx = Math.min(sw - 1, sx0 + Math.floor(((clampedX + 0.5) * tileW) / a));
+          const outX = dx0 + dx;
+          const sOff = (sy * sw + sx) * 4;
+          const dOff = (outY * outW + outX) * 4;
+          dst[dOff] = src[sOff];
+          dst[dOff + 1] = src[sOff + 1];
+          dst[dOff + 2] = src[sOff + 2];
+          dst[dOff + 3] = src[sOff + 3];
+        }
+      }
+    }
+    const outImg = nativeImage.createFromBitmap(dst, { width: outW, height: outH });
+    return { contentType: 'image/png', body: outImg.toPNG() };
+  } catch {
+    return null;
+  }
+}
+
+function isConnectedSheetImage(pngBuffer) {
+  try {
+    const { nativeImage } = require('electron');
+    const { width: w, height: h } = nativeImage.createFromBuffer(pngBuffer).getSize();
+    return w > 0 && h > 0 && w === h && w >= 512;
+  } catch {
+    return false;
+  }
+}
+
+function isSupportedSfxExt(ext) {
+  return ext === '.mp3' || ext === '.ogg' || ext === '.wav';
+}
+
+function registerSfxAudio(name, ext, audio, assets, sfxFiles) {
+  if (!name || !audio) return;
+  const route = `/__trdr_sfx/${encodeURIComponent(name)}${ext}`;
+  assets[route] = audio;
+  sfxFiles[name] = `https://tetr.io${route}`;
+}
+
+async function readZipAudioEntries(zipPath) {
+  const buf = await fs.readFile(path.resolve(zipPath));
+  let eocd = -1;
+  const minOffset = Math.max(0, buf.length - 65557);
+  for (let i = buf.length - 22; i >= minOffset; i--) {
+    if (buf.readUInt32LE(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return [];
+  const totalEntries = buf.readUInt16LE(eocd + 10);
+  let ptr = buf.readUInt32LE(eocd + 16);
+  const out = [];
+  for (let n = 0; n < totalEntries && ptr + 46 <= buf.length; n++) {
+    if (buf.readUInt32LE(ptr) !== 0x02014b50) break;
+    const method = buf.readUInt16LE(ptr + 10);
+    const compSize = buf.readUInt32LE(ptr + 20);
+    const nameLen = buf.readUInt16LE(ptr + 28);
+    const extraLen = buf.readUInt16LE(ptr + 30);
+    const commentLen = buf.readUInt16LE(ptr + 32);
+    const localOffset = buf.readUInt32LE(ptr + 42);
+    const entryName = buf.toString('utf8', ptr + 46, ptr + 46 + nameLen);
+    ptr += 46 + nameLen + extraLen + commentLen;
+    if (entryName.endsWith('/') || entryName.startsWith('__MACOSX/')) continue;
+    const ext = path.extname(entryName).toLowerCase();
+    if (!isSupportedSfxExt(ext)) continue;
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) continue;
+    const lhNameLen = buf.readUInt16LE(localOffset + 26);
+    const lhExtraLen = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + lhNameLen + lhExtraLen;
+    if (dataStart + compSize > buf.length) continue;
+    const compressed = buf.subarray(dataStart, dataStart + compSize);
+    let body = null;
+    if (method === 0) body = Buffer.from(compressed);
+    else if (method === 8) body = zlib.inflateRawSync(compressed);
+    if (!body) continue;
+    const name = path.basename(entryName, path.extname(entryName));
+    out.push({ name, ext, audio: { contentType: guessContentType(entryName), body } });
+  }
+  return out;
+}
+
+async function collectFolderAudioFiles(dirPath, depth = 0) {
+  if (depth > 3) return [];
+  const entries = await fs.readdir(path.resolve(dirPath), { withFileTypes: true }).catch(() => []);
+  const files = [];
+  for (const ent of entries) {
+    if (ent.name.startsWith('.')) continue;
+    const full = path.join(dirPath, ent.name);
+    if (ent.isDirectory()) {
+      files.push(...await collectFolderAudioFiles(full, depth + 1));
+    } else if (ent.isFile() && isSupportedSfxExt(path.extname(ent.name).toLowerCase())) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+async function buildTetrioPlusAppearance({ appearancePath = '', tetrioPlus = null } = {}) {
+  const base = appearancePath ? await readAppearanceFile(appearancePath).catch(() => null) : null;
+  if (!tetrioPlus || !tetrioPlus.enabled) return base;
+
+  const pack = tetrioPlus.tpsePath ? await readAppearanceFile(tetrioPlus.tpsePath).catch(() => null) : null;
+  const assets = { ...(base?.assets || {}) };
+  let bgOverride = base?.bgOverride || null;
+  let bgmOverride = base?.bgmOverride || null;
+  let sfxAtlas = base?.sfxAtlas || null;
+  let sfxFiles = base?.sfxFiles ? { ...base.sfxFiles } : {};
+
+  const skinEnabled = tetrioPlus.skinEnabled !== false;
+  const ghostEnabled = tetrioPlus.ghostEnabled !== false;
+  const bgEnabled = tetrioPlus.bgEnabled !== false;
+  const sfxEnabled = tetrioPlus.sfxEnabled !== false;
+  const bgmEnabled = tetrioPlus.bgmEnabled !== false;
+  const connectedSkin = tetrioPlus.connectedSkin !== false;
+
+  if (pack?.assets) {
+    if (skinEnabled) {
+      if (pack.assets['/res/skins/minos/tetrio.png']) {
+        assets['/res/skins/minos/tetrio.png'] = pack.assets['/res/skins/minos/tetrio.png'];
+        assets['/res/skins/minos/tetrio.2x.png'] = pack.assets['/res/skins/minos/tetrio.2x.png'] || pack.assets['/res/skins/minos/tetrio.png'];
+      }
+      if (connectedSkin && pack.assets['/res/skins/minos/connected.png']) {
+        assets['/res/skins/minos/connected.png'] = pack.assets['/res/skins/minos/connected.png'];
+        assets['/res/skins/minos/connected.2x.png'] = pack.assets['/res/skins/minos/connected.2x.png'] || pack.assets['/res/skins/minos/connected.png'];
+      }
+    }
+    if (ghostEnabled) {
+      if (pack.assets['/res/skins/ghost/tetrio.png']) {
+        assets['/res/skins/ghost/tetrio.png'] = pack.assets['/res/skins/ghost/tetrio.png'];
+        assets['/res/skins/ghost/tetrio.2x.png'] = pack.assets['/res/skins/ghost/tetrio.2x.png'] || pack.assets['/res/skins/ghost/tetrio.png'];
+      }
+      if (connectedSkin && pack.assets['/res/skins/ghost/connected.png']) {
+        assets['/res/skins/ghost/connected.png'] = pack.assets['/res/skins/ghost/connected.png'];
+        assets['/res/skins/ghost/connected.2x.png'] = pack.assets['/res/skins/ghost/connected.2x.png'] || pack.assets['/res/skins/ghost/connected.png'];
+      }
+    }
+  }
+  if (bgEnabled && pack?.bgOverride) bgOverride = pack.bgOverride;
+  if (bgmEnabled && pack?.bgmOverride) bgmOverride = pack.bgmOverride;
+  if (sfxEnabled && pack?.sfxAtlas) sfxAtlas = pack.sfxAtlas;
+  if (sfxEnabled && Array.isArray(tetrioPlus.sfxPaths) && tetrioPlus.sfxPaths.length > 0) {
+    for (const p of tetrioPlus.sfxPaths) {
+      if (typeof p !== 'string' || !p.trim()) continue;
+      const stat = await fs.stat(path.resolve(p)).catch(() => null);
+      if (stat?.isDirectory()) {
+        const folderFiles = await collectFolderAudioFiles(p);
+        for (const fp of folderFiles) {
+          const fext = path.extname(fp).toLowerCase();
+          const name = path.basename(fp, path.extname(fp));
+          const audio = await readBinaryAsset(fp).catch(() => null);
+          registerSfxAudio(name, fext, audio, assets, sfxFiles);
+        }
+        continue;
+      }
+      const ext = path.extname(p).toLowerCase();
+      if (ext === '.tpse') {
+        const sfxPack = await readAppearanceFile(p).catch(() => null);
+        if (sfxPack?.sfxAtlas) sfxAtlas = sfxPack.sfxAtlas;
+      } else if (ext === '.zip') {
+        const entries = await readZipAudioEntries(p).catch(() => []);
+        for (const item of entries) {
+          registerSfxAudio(item.name, item.ext, item.audio, assets, sfxFiles);
+        }
+      } else if (isSupportedSfxExt(ext)) {
+        const name = path.basename(p, path.extname(p));
+        const audio = await readBinaryAsset(p).catch(() => null);
+        registerSfxAudio(name, ext, audio, assets, sfxFiles);
+      }
+    }
+  }
+
+  if (skinEnabled && tetrioPlus.skinPath) {
+    const img = await readBinaryAsset(tetrioPlus.skinPath).catch(() => null);
+    if (img) {
+      const hdSheet = convertStripSkinToTetrioSheet(img.body, 256);
+      const uhdSheet = convertStripSkinToTetrioSheet(img.body, 512);
+      if (hdSheet && uhdSheet) {
+        assets['/res/skins/minos/tetrio.png'] = hdSheet;
+        assets['/res/skins/minos/tetrio.2x.png'] = uhdSheet;
+      } else {
+        assets['/res/skins/minos/tetrio.png'] = img;
+        assets['/res/skins/minos/tetrio.2x.png'] = img;
+        if (connectedSkin && isConnectedSheetImage(img.body)) {
+          assets['/res/skins/minos/connected.png'] = img;
+          assets['/res/skins/minos/connected.2x.png'] = img;
+        }
+      }
+    }
+  }
+  if (ghostEnabled && tetrioPlus.ghostPath) {
+    const img = await readBinaryAsset(tetrioPlus.ghostPath).catch(() => null);
+    if (img) {
+      const hdSheet = convertStripSkinToTetrioSheet(img.body, 256);
+      const uhdSheet = convertStripSkinToTetrioSheet(img.body, 512);
+      if (hdSheet && uhdSheet) {
+        assets['/res/skins/ghost/tetrio.png'] = hdSheet;
+        assets['/res/skins/ghost/tetrio.2x.png'] = uhdSheet;
+      } else {
+        assets['/res/skins/ghost/tetrio.png'] = img;
+        assets['/res/skins/ghost/tetrio.2x.png'] = img;
+        if (connectedSkin && isConnectedSheetImage(img.body)) {
+          assets['/res/skins/ghost/connected.png'] = img;
+          assets['/res/skins/ghost/connected.2x.png'] = img;
+        }
+      }
+    }
+  }
+  if (bgEnabled && tetrioPlus.bgPath) {
+    const img = await readBinaryAsset(tetrioPlus.bgPath).catch(() => null);
+    if (img) {
+      assets['/res/bg/1.jpg'] = img;
+      bgOverride = img;
+    }
+  }
+  if (bgmEnabled && tetrioPlus.bgmPath) {
+    const audio = await readBinaryAsset(tetrioPlus.bgmPath).catch(() => null);
+    if (audio) bgmOverride = audio;
+  }
+
+  return {
+    type: pack?.type || base?.type || 'tpse',
+    video: base?.video || null,
+    audio: base?.audio || null,
+    assets,
+    bgOverride,
+    bgmOverride,
+    sfxAtlas,
+    sfxFiles: Object.keys(sfxFiles).length > 0 ? sfxFiles : null,
+    useConnectedSkin: connectedSkin && Boolean(assets['/res/skins/minos/connected.png'] || assets['/res/skins/ghost/connected.png']),
+  };
 }
 
 function parseRoundSelection(spec, roundCount) {
@@ -243,6 +570,7 @@ function parseRoundSelection(spec, roundCount) {
 module.exports = {
   readReplay,
   readAppearanceFile,
+  buildTetrioPlusAppearance,
   parseRoundSelection,
 };
 

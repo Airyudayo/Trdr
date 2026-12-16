@@ -32,6 +32,7 @@ pub struct RenderJob {
     pub bgm_volume: f32,
     pub sfx_volume: f32,
     pub engine_settings: Value,
+    pub tetrio_plus: Value,
     pub countdown: bool,
     pub first_round_countdown: bool,
     pub show_profile: bool,
@@ -279,6 +280,10 @@ fn render_args(job: RenderJob) -> Vec<String> {
     args.push(format!("{:.2}", job.sfx_volume));
     args.push("--engine-settings".to_string());
     args.push(job.engine_settings.to_string());
+    if !job.tetrio_plus.is_null() {
+        args.push("--tetrio-plus".to_string());
+        args.push(job.tetrio_plus.to_string());
+    }
     args.push(if job.countdown { "--countdown" } else { "--no-countdown" }.to_string());
     args.push(if job.first_round_countdown { "--first-countdown" } else { "--no-first-countdown" }.to_string());
     args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());

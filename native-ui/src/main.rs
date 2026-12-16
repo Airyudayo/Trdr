@@ -64,6 +64,7 @@ const INIT_SCRIPT: &str = r#"
     pickOutput: (defaultPath) => invoke('pickOutput', { defaultPath }),
     pickAppearance: () => invoke('pickAppearance'),
     pickMedia: (kind) => invoke('pickMedia', { kind }),
+    pickTpAsset: (kind) => invoke('pickTpAsset', { kind }),
     inspectReplay: (filePath) => invoke('inspectReplay', { filePath }),
     fetchReplayById: (replayId) => invoke('fetchReplayById', { replayId }),
     searchPlayerReplays: (username) => invoke('searchPlayerReplays', { username }),
@@ -117,6 +118,7 @@ fn parse_render_job(opts: &Value) -> RenderJob {
         bgm_volume: opts.get("bgmVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
         sfx_volume: opts.get("sfxVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
         engine_settings: opts.get("engineSettings").cloned().unwrap_or_else(|| json!({})),
+        tetrio_plus: opts.get("tetrioPlus").cloned().unwrap_or(Value::Null),
         countdown: opts.get("countdown").and_then(|b| b.as_bool()).unwrap_or(false),
         first_round_countdown: opts.get("firstRoundCountdown").and_then(|b| b.as_bool()).unwrap_or(true),
         show_profile: opts.get("showProfile").and_then(|b| b.as_bool()).unwrap_or(true),
@@ -434,6 +436,57 @@ fn handle_ipc_request(
                 let path = rfd::FileDialog::new()
                     .set_title("Select TETR.IO Config (.ttc) or TETR.IO PLUS (.tpse)")
                     .add_filter("TETR.IO Appearance", &["ttc", "tpse"])
+                    .pick_file()
+                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                    .unwrap_or(Value::Null);
+                send_resolve(&proxy, id, true, path);
+            });
+        }
+        "pickTpAsset" => {
+            let kind = args
+                .get("kind")
+                .and_then(|s| s.as_str())
+                .unwrap_or("tpse")
+                .to_string();
+            std::thread::spawn(move || {
+                if kind == "sfx" {
+                    let paths = rfd::FileDialog::new()
+                        .set_title("Select Custom SFX (.tpse, .zip, .mp3, .ogg, .wav)")
+                        .add_filter("Custom SFX", &["tpse", "zip", "mp3", "ogg", "wav"])
+                        .pick_files()
+                        .map(|list| {
+                            Value::Array(
+                                list.into_iter()
+                                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                                    .collect(),
+                            )
+                        })
+                        .unwrap_or(Value::Null);
+                    send_resolve(&proxy, id, true, paths);
+                    return;
+                }
+                if kind == "sfx_folder" {
+                    let path = rfd::FileDialog::new()
+                        .set_title("Select Custom SFX Folder")
+                        .pick_folder()
+                        .map(|p| Value::Array(vec![Value::String(p.to_string_lossy().to_string())]))
+                        .unwrap_or(Value::Null);
+                    send_resolve(&proxy, id, true, path);
+                    return;
+                }
+                let mut dlg = rfd::FileDialog::new();
+                dlg = match kind.as_str() {
+                    "image" => dlg
+                        .set_title("Select Custom Image (PNG / JPG / WEBP)")
+                        .add_filter("Images", &["png", "jpg", "jpeg", "webp"]),
+                    "audio" => dlg
+                        .set_title("Select Custom BGM Audio (OGG / MP3 / WAV / FLAC)")
+                        .add_filter("Audio", &["ogg", "mp3", "wav", "flac"]),
+                    _ => dlg
+                        .set_title("Select TETR.IO PLUS Pack (.tpse)")
+                        .add_filter("TETR.IO PLUS Pack", &["tpse"]),
+                };
+                let path = dlg
                     .pick_file()
                     .map(|p| Value::String(p.to_string_lossy().to_string()))
                     .unwrap_or(Value::Null);

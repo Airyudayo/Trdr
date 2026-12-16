@@ -37,6 +37,7 @@ function parseCliArgs(argv) {
     bgmVolume: 1,
     sfxVolume: 1,
     engineSettings: null,
+    tetrioPlus: null,
     countdown: false,
     firstRoundCountdown: true,
     profile: true,
@@ -74,6 +75,13 @@ function parseCliArgs(argv) {
         opts.engineSettings = JSON.parse(rest[++i] || '{}');
       } catch {
         opts.engineSettings = null;
+      }
+    }
+    else if (a === '--tetrio-plus') {
+      try {
+        opts.tetrioPlus = JSON.parse(rest[++i] || 'null');
+      } catch {
+        opts.tetrioPlus = null;
       }
     }
     else if (a === '--no-countdown') opts.countdown = false;
@@ -228,6 +236,7 @@ Options:
     bgmVolume: opts.bgmVolume,
     sfxVolume: opts.sfxVolume,
     engineSettings: opts.engineSettings || undefined,
+    tetrioPlus: opts.tetrioPlus || undefined,
     countdown: opts.countdown,
     firstRoundCountdown: opts.firstRoundCountdown,
     showProfile: opts.profile,

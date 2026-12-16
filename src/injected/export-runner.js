@@ -955,6 +955,10 @@ window.__runReplayExport = async function ({
   let customBgmStartFrame = null; // video frame of the first GO! (custom BGM starts there, like TETR.IO's music)
   let restoreInterRoundBgm = null;
   let finalFlashOffset = null; // last round: final score already shown before the winner screen
+  try {
+    if (window.__tpWantConnectedSkin) window.DEVHOOK_CONNECTED_SKIN?.();
+    await window.__tpEnsureCustomSfx?.(native.audio?._context || window.__offlinePrimaryAudioCtx);
+  } catch {}
   const wallStart = window.__timeline.wallNow();
 
   let encodedCount = 0;

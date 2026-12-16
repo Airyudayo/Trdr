@@ -95,7 +95,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   // window.__trdrMuteWindow [from, to] timeline seconds except the countdown, are skipped)
   replaceOne(
     new RegExp(`if\\(a<=0\\)return null;const r=e\\.createBufferSource\\(\\);r\\.buffer=b;`),
-    `if(a<=0)return null;if(window.__trdrMuteSfx&&window.__trdrMuteSfx.has(t))return null;{const mw=window.__trdrMuteWindow;if(mw&&e.currentTime>=mw[0]&&e.currentTime<=mw[1]&&!/^(countdown|go$)/.test(t))return null}if(window.__offlineSfx){const q={buffer:b,offset:o.offset,length:o.len,gain:a,pan:"minimal"!==${settingsVar}.video.graphics?s:0,rate:"minimal"!==${settingsVar}.video.graphics?i:1,time:e.currentTime,stop:Infinity};window.__offlineSfx.push(q);const token={};C.set(token,{stop:(t=0)=>{q.stop=Math.min(q.stop,t||e.currentTime)}});return token}const r=e.createBufferSource();r.buffer=b;`,
+    `if(a<=0)return null;if(window.__trdrMuteSfx&&window.__trdrMuteSfx.has(t))return null;{const mw=window.__trdrMuteWindow;if(mw&&e.currentTime>=mw[0]&&e.currentTime<=mw[1]&&!/^(countdown|go$)/.test(t))return null}const __tpCustom=window.__tpResolveCustomSfx?window.__tpResolveCustomSfx(t):null;if(window.__offlineSfx){const __cb=__tpCustom?__tpCustom.buffer:b;const __co=__tpCustom?__tpCustom.offset:o.offset;const __cl=__tpCustom?__tpCustom.len:o.len;const q={buffer:__cb,offset:__co,length:__cl,gain:a,pan:"minimal"!==${settingsVar}.video.graphics?s:0,rate:"minimal"!==${settingsVar}.video.graphics?i:1,time:e.currentTime,stop:Infinity};window.__offlineSfx.push(q);const token={};C.set(token,{stop:(t=0)=>{q.stop=Math.min(q.stop,t||e.currentTime)}});return token}if(__tpCustom){const __res=window.__tpPlayResolvedSfx?window.__tpPlayResolvedSfx(e,__tpCustom,a,"minimal"!==${settingsVar}.video.graphics?s:0,"minimal"!==${settingsVar}.video.graphics?i:1):null;if(__res)return __res;}const r=e.createBufferSource();r.buffer=b;`,
     'sfx_hook'
   );
 
@@ -176,15 +176,64 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     );
   }
 
-  // 10. Apply connected skins if provided by .tpse
+  // 10. Apply connected skins if provided by .tpse / Tetrio+
   const hasConnectedMinos = Boolean(appearance?.assets?.['/res/skins/minos/connected.png']);
   const hasConnectedGhost = Boolean(appearance?.assets?.['/res/skins/ghost/connected.png']);
-  if (hasConnectedMinos || hasConnectedGhost) {
+  const wantConnected = appearance?.useConnectedSkin !== undefined
+    ? Boolean(appearance.useConnectedSkin)
+    : (hasConnectedMinos || hasConnectedGhost);
+  if (wantConnected && (hasConnectedMinos || hasConnectedGhost)) {
     replaceOne(
       /window\.DEVHOOK_CONNECTED_SKIN=\(\)=>\{([^}]+)\};/,
-      (m) => `${m[0]}window.DEVHOOK_CONNECTED_SKIN();`,
+      (m) => `${m[0]}window.__tpWantConnectedSkin=true;`,
       'connected_skin'
     );
+  }
+
+  // 10b. Custom SFX atlas (.tpse) and/or individual audio files (.mp3/.ogg/.wav)
+  if ((appearance?.sfxAtlas?.atlasDataUrl && appearance?.sfxAtlas?.sprites) || appearance?.sfxFiles) {
+    source += `\n;window.__tpCustomSfx=${JSON.stringify(appearance.sfxAtlas || null)};` +
+      `window.__tpCustomSfxFiles=${JSON.stringify(appearance.sfxFiles || null)};` +
+      `(function(){` +
+      `let __atlasBuf=null,__loading=null;const __fileBufs=Object.create(null);` +
+      `window.__tpEnsureCustomSfx=async function(ctx){` +
+      `if(!ctx)return null;` +
+      `if(__loading)return __loading;` +
+      `__loading=(async()=>{` +
+      `const tasks=[];` +
+      `if(window.__tpCustomSfx?.atlasDataUrl&&!__atlasBuf){` +
+      `tasks.push((async()=>{try{const r=await fetch(window.__tpCustomSfx.atlasDataUrl);const ab=await r.arrayBuffer();__atlasBuf=await ctx.decodeAudioData(ab);}catch{}})());` +
+      `}` +
+      `if(window.__tpCustomSfxFiles){` +
+      `for(const [name,url] of Object.entries(window.__tpCustomSfxFiles)){` +
+      `tasks.push((async()=>{try{const r=await fetch(url);const ab=await r.arrayBuffer();const buf=await ctx.decodeAudioData(ab);__fileBufs[name]=buf;__fileBufs[name.toLowerCase()]=buf;}catch{}})());` +
+      `}` +
+      `}` +
+      `await Promise.all(tasks);return true;` +
+      `})();` +
+      `return __loading;` +
+      `};` +
+      `window.__tpResolveCustomSfx=function(name){` +
+      `if(!name)return null;` +
+      `const key=String(name);` +
+      `const fb=__fileBufs[key]||__fileBufs[key.toLowerCase()];` +
+      `if(fb)return{buffer:fb,offset:0,len:fb.duration};` +
+      `const sp=window.__tpCustomSfx?.sprites?.[key]||window.__tpCustomSfx?.sprites?.[key.toLowerCase()];` +
+      `if(!sp||!__atlasBuf)return null;` +
+      `const off=(Array.isArray(sp)?Number(sp[0]):Number(sp.offset||0))/1000;` +
+      `const dur=(Array.isArray(sp)?Number(sp[1]):Number(sp.duration||0))/1000;` +
+      `if(!(dur>0))return null;` +
+      `return{buffer:__atlasBuf,offset:Math.max(0,off),len:dur};` +
+      `};` +
+      `window.__tpPlayResolvedSfx=function(ctx,resolved,vol,pan,rate){` +
+      `if(!ctx||!resolved?.buffer||!(resolved.len>0))return null;` +
+      `try{const src=ctx.createBufferSource();src.buffer=resolved.buffer;` +
+      `if(typeof rate==='number'&&Number.isFinite(rate)&&rate>0)src.playbackRate.value=rate;` +
+      `const g=ctx.createGain();g.gain.value=Math.max(0,Number(vol??1));` +
+      `if(typeof ctx.createStereoPanner==='function'&&pan){const p=ctx.createStereoPanner();p.pan.value=Math.max(-1,Math.min(1,Number(pan)||0));src.connect(p);p.connect(g);}else{src.connect(g);}` +
+      `g.connect(ctx.destination);src.start(ctx.currentTime,resolved.offset,resolved.len);return src;}catch{return null;}` +
+      `};` +
+      `})();`;
   }
 
   // 11. Optional 3-2-1 countdown before GO! in replay mode (GO! always plays)

@@ -334,13 +334,27 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
       } catch {}
     }
 
-    // Custom .tpse asset override
-    if (request.method === 'GET' && appearance?.assets?.[url.pathname]) {
-      const custom = appearance.assets[url.pathname];
-      return new Response(custom.body, {
-        status: 200,
-        headers: { 'content-type': custom.contentType, 'access-control-allow-origin': '*' },
-      });
+    // Custom .tpse / Tetrio+ asset overrides
+    if (request.method === 'GET' && appearance) {
+      const exact = appearance.assets?.[url.pathname];
+      if (exact) {
+        return new Response(exact.body, {
+          status: 200,
+          headers: { 'content-type': exact.contentType, 'access-control-allow-origin': '*' },
+        });
+      }
+      if (appearance.bgOverride && /^\/res\/bg\/(?:\d+|zenith\/[^/]+)\.(?:jpg|jpeg|png|webp)$/i.test(url.pathname)) {
+        return new Response(appearance.bgOverride.body, {
+          status: 200,
+          headers: { 'content-type': appearance.bgOverride.contentType, 'access-control-allow-origin': '*' },
+        });
+      }
+      if (appearance.bgmOverride && /^\/res\/bgm\/.+\.(?:mp3|ogg|wav|flac)$/i.test(url.pathname)) {
+        return new Response(appearance.bgmOverride.body, {
+          status: 200,
+          headers: { 'content-type': appearance.bgmOverride.contentType, 'access-control-allow-origin': '*' },
+        });
+      }
     }
 
     if (request.method === 'GET' && url.origin === 'https://tetr.io') {
