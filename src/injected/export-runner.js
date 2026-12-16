@@ -2378,7 +2378,8 @@ window.__runReplayExport = async function ({
   const CUSTOM_BGM_GAIN = 0.75;
   const loadCustomBgm = async (sr) => {
     const p = String(native.settings?.video?.custombgm || '').trim();
-    if (!p || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
+    // Quick Play (Zenith) keeps its own floor-by-floor music, like the custom background
+    if (isZenith || !p || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
     const cached = window.__trdrCustomBgm;
     if (cached && cached.path === p && cached.sr === sr) return cached.buffer;
     try {
