@@ -28,9 +28,9 @@ window.__runReplayExport = async function ({
   clip = null, // { startSec, durSec }: only encode this part of the round (Engine preview)
 }) {
   window.__disableReplayCountdown = Boolean(isZenith);
-  // Round Score Screen: the replay waits until the score screen is over (1.75 s + 5 s after the KO) before
+  // Round Score Screen: the replay waits until the score screen is over (1.5 s + about 5 s after the KO) before
   // the next round, so the KO / winner-board animation plays out underneath it like in a live match
-  window.__trdrNextRoundDelay = roundScreen && !clip ? 6800 : 0;
+  window.__trdrNextRoundDelay = roundScreen && !clip ? 6467 : 0;
   // sounds left out of the render (by name); 'boardappear' after a Round Score Screen
   window.__trdrMuteSfx = new Set();
   window.__trdrMuteWindow = null;
@@ -663,6 +663,8 @@ window.__runReplayExport = async function ({
     L.fillText(banner.text, 0, fsz * 0.08);
     L.restore();
   };
+  // the halves start sliding out 3.95 s in (matched frame by frame against TETR.IO)
+  const SS_OUT = 3.95;
   const drawScoreslide = (t, before, after, side) => {
     const W = width;
     const H = height;
@@ -672,13 +674,13 @@ window.__runReplayExport = async function ({
     let op;
     let off;
     let hdr;
-    if (t < 4) {
+    if (t < SS_OUT) {
       const tin = t - 0.02;
       op = ssClamp(tin / 0.3);
       off = 50 * vw * (1 - ssEaseOut(ssClamp(tin / 0.25)));
       hdr = 1 - ssEaseOut(ssClamp(tin / 0.3));
     } else {
-      const u = t - 4;
+      const u = t - SS_OUT;
       op = 1 - ssClamp(u / 0.3);
       off = 50 * vw * ssEaseOut(ssClamp(u / 0.8));
       hdr = ssEaseOut(ssClamp(u / 0.3));
@@ -917,7 +919,7 @@ window.__runReplayExport = async function ({
     const after = scoreboard.perRound?.[roundNum] || before;
     const side = after.s1 > before.s1 ? 1 : after.s2 > before.s2 ? 2 : 0;
     const useSmoke = side !== 0 && native.settings?.video?.graphics === 'ultra' && Boolean(await loadSmokeTexture());
-    const cues = [[0, 'scoreslide_in'], [1.5, 'showscore'], [4, 'scoreslide_out']];
+    const cues = [[0, 'scoreslide_in'], [1.5, 'showscore'], [SS_OUT, 'scoreslide_out']];
     // TIEBREAKER / DEUCE also ring the all-clear sound, like TETR.IO
     if ((ssBannerFor(after)?.kind || 0) >= 3) cues.push([1.85, 'allclear']);
     return { before, after, side, cues, cuesDone: new Set(), smoke: useSmoke ? createSmoke(side === 2) : null, smokeSteps: 0, startI: 0 };
@@ -940,9 +942,9 @@ window.__runReplayExport = async function ({
       // same fade & slide as the score screen's halves
       let mul = 1;
       let off = 0;
-      if (t >= 4) {
-        mul = 1 - ssClamp((t - 4) / 0.3);
-        off = 50 * (width / 100) * ssEaseOut(ssClamp((t - 4) / 0.8));
+      if (t >= SS_OUT) {
+        mul = 1 - ssClamp((t - SS_OUT) / 0.3);
+        off = 50 * (width / 100) * ssEaseOut(ssClamp((t - SS_OUT) / 0.8));
       }
       drawSmoke(rs.smoke, mul, rs.side === 1 ? -off : off);
     }
@@ -1282,17 +1284,17 @@ window.__runReplayExport = async function ({
         }
       }
 
-      // Round Score Screen: 1.75 s after the KO, drawn over the live game (the replay waits for it to finish)
+      // Round Score Screen: 1.5 s after the KO, drawn over the live game (the replay waits for it to finish)
       if (
         roundScreen && autoNext && !isFinalRound && !clip && !singleplayer && scoreboard &&
-        !roundScreenDone && koFrame >= 0 && (i - koFrame) / fps >= 1.75
+        !roundScreenDone && koFrame >= 0 && (i - koFrame) / fps >= 1.5
       ) {
         roundScreenDone = true;
         roundScoreRun = await startRoundScore(roundNum);
         roundScoreRun.startI = i;
         // the next round's boards come in without TETR.IO's board-appear whoosh
         window.__trdrMuteSfx.add('boardappear');
-        // and nothing but the countdown while the next round's boards come in (it starts 5.05 s from now)
+        // and nothing but the countdown while the next round's boards come in (it starts about 4.97 s from now)
         // after a score screen the boards settle for a moment before the countdown, like a live match
         window.__trdrPrecountdown = 1000;
         window.__trdrMuteWindow = [window.__timeline.seconds + 4.9, window.__timeline.seconds + 6.6];
@@ -1357,7 +1359,7 @@ window.__runReplayExport = async function ({
             flashSide: scoreboard.final.winnerSide,
             flashElapsedSec: sinceKo - 1,
           });
-        } else if (roundScreen && autoNext && !isFinalRound && !clip && koFrame >= 0 && sinceKo >= 1.75) {
+        } else if (roundScreen && autoNext && !isFinalRound && !clip && koFrame >= 0 && sinceKo >= 1.5) {
           // Round Score Screen: the bar shows the new score as soon as the score screen appears (no flash)
           const nx = scoreboard.perRound?.[roundNum] || scores;
           drawMatchScoreboard({ s1: nx.s1, s2: nx.s2, flashSide: 0 });
