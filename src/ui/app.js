@@ -70,6 +70,24 @@ function applyShowUpToDateToast(enabled) {
 applyShowUpToDateToast(localStorage.getItem('showUpToDateToast') !== '0');
 showUpToDateToastCheck?.addEventListener('change', () => applyShowUpToDateToast(showUpToDateToastCheck.checked));
 
+// Short error message in the corner, so failures are visible from any tab
+let errorToastTimer = null;
+function showErrorToast(message) {
+  let el = document.getElementById('errorToast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'errorToast';
+    el.className = 'error-toast';
+    el.setAttribute('role', 'alert');
+    el.addEventListener('click', () => el.classList.remove('is-visible'));
+    document.body.appendChild(el);
+  }
+  el.textContent = String(message || 'Something went wrong.').split('\n')[0];
+  el.classList.add('is-visible');
+  clearTimeout(errorToastTimer);
+  errorToastTimer = setTimeout(() => el.classList.remove('is-visible'), 6000);
+}
+
 function showUpdateToast() {
   if (!updateToast) return;
   updateToast.classList.remove('hidden');
@@ -698,6 +716,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     updateButtons();
   } catch (err) {
     statusText.textContent = `Error loading replay: ${err.message}`;
+    showErrorToast(`Couldn't load the replay: ${err.message}`);
   }
 }
 
@@ -1232,9 +1251,9 @@ function showSearchPanel(res) {
   requestAnimationFrame(updateSearchTabIndicator);
 }
 
-async function loadReplayById(overrideId = null) {
+async function loadReplayById(overrideId = null, { quiet = false } = {}) {
   const rawId = String(overrideId ?? replayIdInput?.value ?? '').trim();
-  if (!rawId || busy) return;
+  if (!rawId || busy) return false;
   if (fetchReplayBtn) fetchReplayBtn.disabled = true;
   statusText.textContent = `Downloading replay ${rawId}...`;
   searchResultsPanel?.classList.remove('open');
@@ -1244,11 +1263,20 @@ async function loadReplayById(overrideId = null) {
     await loadReplayFile(res.path, res.suggestedOutputPath);
     const renderTabBtn = document.querySelector('.tab-btn[data-tab="render"]');
     renderTabBtn?.click();
+    return true;
   } catch (err) {
     statusText.textContent = `Error downloading replay: ${err.message}`;
+    if (!quiet) showErrorToast(`Couldn't download replay ${rawId}: ${err.message}`);
+    return false;
   } finally {
     updateButtons();
   }
+}
+
+// A bare replay ID like 65194989aef9 (12 or 24 hex characters, with at least one digit)
+function isBareReplayId(raw) {
+  const s = String(raw || '').trim();
+  return /^(?:[0-9a-f]{12}|[0-9a-f]{24})$/i.test(s) && /\d/.test(s);
 }
 
 async function handleSearchReplay() {
@@ -1257,6 +1285,10 @@ async function handleSearchReplay() {
   if (isReplayUrlOrId(raw)) {
     await loadReplayById(raw);
     return;
+  }
+  if (isBareReplayId(raw)) {
+    // try it as a replay ID first; if that fails it may still be a username
+    if (await loadReplayById(raw, { quiet: true })) return;
   }
   if (typeof window.api.searchPlayerReplays !== 'function') {
     await loadReplayById(raw);
@@ -1270,6 +1302,9 @@ async function handleSearchReplay() {
     statusText.textContent = `Found replays for ${res.username}.`;
   } catch (err) {
     statusText.textContent = `Search failed: ${err.message}`;
+    showErrorToast(isBareReplayId(raw)
+      ? `No replay or player found for "${raw}"`
+      : `Search failed: ${err.message}`);
     searchResultsPanel?.classList.remove('open');
   } finally {
     updateButtons();
@@ -1791,6 +1826,7 @@ renderBtn.addEventListener('click', async () => {
     encoderBadge.textContent = 'STOPPED';
     encoderBadge.classList.remove('live');
     statusText.textContent = err.message?.includes('stopped') ? 'Render stopped.' : `Render failed: ${err.message}`;
+    if (!err.message?.includes('stopped')) showErrorToast(`Render failed: ${err.message}`);
   } finally {
     busy = false;
     updateButtons();
