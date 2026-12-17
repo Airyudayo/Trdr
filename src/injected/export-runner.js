@@ -22,9 +22,11 @@ window.__runReplayExport = async function ({
   countdown = false,
   firstRoundCountdown = true,
   showProfile = true,
+  showNowPlaying = false,
   encoder = 'auto',
   crf = 18,
   roundScreen = false, // TETR.IO's big score screen between rounds
+  hudLayout = null, // { board, scoreboard, profile } custom HUD offsets & scale
   clip = null, // { startSec, durSec }: only encode this part of the round (Engine preview)
 }) {
   // solo replays (40L, Blitz...): the Countdown toggle alone decides: on = 3-2-1 before GO!, off = GO! only
@@ -453,16 +455,42 @@ window.__runReplayExport = async function ({
   };
   const centerGameplayStage = () => {
     try { if (!singleplayer) keepBoardOrder(); } catch {}
-    if (!boardShiftX || !native.app?.stage?.children) return;
+    const hScale = height / 1080;
+    const boardDxPx = Math.round((Number(hudLayout?.board?.dx) || 0) * hScale);
+    const boardDyPx = Math.round((Number(hudLayout?.board?.dy) || 0) * hScale);
+    const hasHud = boardDxPx !== 0 || boardDyPx !== 0;
+    if (!boardShiftX && !hasHud && !window.__trdrHudApplied) return;
+    if (!native.app?.stage?.children) return;
     const ch = native.app.stage.children;
     const bgIdx = ch.findIndex((c) => c?.name === 'bgContainer');
     const startIdx = bgIdx >= 0 ? bgIdx + 1 : 3;
+    const applyStageTransform = (node) => {
+      if (!node) return;
+      if (node.__trdrLastSetX !== node.x) node.__trdrBaseX = node.x;
+      if (node.__trdrLastSetY !== node.y) node.__trdrBaseY = node.y;
+      const baseX = boardShiftX ? boardShiftX : (node.__trdrBaseX ?? 0);
+      const baseY = node.__trdrBaseY ?? 0;
+      if (!hasHud) {
+        if (boardShiftX || node.__trdrLastSetX !== undefined) {
+          node.x = baseX;
+          node.y = baseY;
+        }
+        delete node.__trdrLastSetX;
+        delete node.__trdrLastSetY;
+        return;
+      }
+      node.x = baseX + boardDxPx;
+      node.y = baseY + boardDyPx;
+      node.__trdrLastSetX = node.x;
+      node.__trdrLastSetY = node.y;
+    };
     for (let k = startIdx; k < ch.length; k++) {
-      if (ch[k]) ch[k].x = boardShiftX;
+      applyStageTransform(ch[k]);
     }
     if (native.foreground?.stage) {
-      native.foreground.stage.x = boardShiftX;
+      applyStageTransform(native.foreground.stage);
     }
+    window.__trdrHudApplied = hasHud;
   };
 
   const emitFrame = async ({ forceKeyFrame = false } = {}) => {
@@ -535,9 +563,12 @@ window.__runReplayExport = async function ({
   const drawMatchScoreboard = ({ s1, s2, flashSide = 0, flashElapsedSec = 999, offsetY = 0, alpha = 1 }) => {
     if (alpha <= 0.005) return;
     const hk = height / 1080;
-    const k = 1.00 * hk; // Game+ scale
-    const cx = width / 2;
-    const top = 16 * hk + offsetY; // #referee top: 1em
+    const sbDx = (Number(hudLayout?.scoreboard?.dx) || 0) * hk;
+    const sbDy = (Number(hudLayout?.scoreboard?.dy) || 0) * hk;
+    const sbScale = Math.max(0.5, Math.min(1.5, Number(hudLayout?.scoreboard?.scale) || 1));
+    const k = 1.00 * hk * sbScale; // Game+ scale
+    const cx = width / 2 + sbDx;
+    const top = 16 * hk + offsetY + sbDy; // #referee top: 1em
     const radius = 4 * hk;
     const rowGap = 0; // title and score row form one block
     const rowH = 40 * k;
@@ -637,6 +668,126 @@ window.__runReplayExport = async function ({
     ctx.fillText('-', cx, y + rowH / 2 + 2 * hk);
 
     ctx.restore();
+  };
+
+  const npEl = document.getElementById('now_playing');
+  const npJpEl = document.getElementById('now_playing_jp');
+  let npState = { track: null, trackIdx: -1, text: '', jpText: '', active: false, showStartSec: -1, fadeStartSec: -1, customShown: false };
+  let customBgmTracks = null;
+  const drawNowPlayingToast = () => {
+    if (!showNowPlaying) return;
+    if (!(Number(bgmVolume) > 0)) return;
+    if (document.body?.dataset?.graphics === 'minimal') return;
+    const nowSec = window.__timeline.seconds;
+    const customBgmPath = String(native.settings?.video?.custombgm || '').trim();
+    const usingCustomBgm = bgmMode === 'custom' && !isZenith && Boolean(customBgmPath) && customBgmStartFrame !== null && customBgmEndFrame === null;
+
+    if (usingCustomBgm) {
+      if (Array.isArray(customBgmTracks) && customBgmTracks.length > 0) {
+        const totalCycleSec = customBgmTracks.reduce((s, tr) => s + tr.duration, 0);
+        const elapsed = Math.max(0, (encodedCount - customBgmStartFrame) / fps);
+        const pos = totalCycleSec > 0 ? (elapsed % totalCycleSec) : 0;
+        let acc = 0;
+        let activeIdx = 0;
+        for (let k = 0; k < customBgmTracks.length; k++) {
+          if (pos < acc + customBgmTracks[k].duration || k === customBgmTracks.length - 1) {
+            activeIdx = k;
+            break;
+          }
+          acc += customBgmTracks[k].duration;
+        }
+        if (activeIdx !== npState.trackIdx) {
+          const tr = customBgmTracks[activeIdx];
+          const fallbackName = (tr.path.split(/[\\/]/).pop() || tr.path).replace(/\.[^.]+$/, '');
+          const titleText = (tr.title || fallbackName).trim();
+          const line = tr.artist ? `${tr.artist} - ${titleText}` : titleText;
+          npState = { track: `__custom__:${activeIdx}`, trackIdx: activeIdx, text: line.toUpperCase(), jpText: '', active: true, showStartSec: nowSec, fadeStartSec: nowSec + 5, customShown: true };
+        }
+      } else if (!npState.customShown) {
+        const customTitle = String(native.settings?.video?.custombgmtitle || '').trim();
+        const base = customTitle || (customBgmPath.split(/[\\/]/).pop() || customBgmPath).replace(/\.[^.]+$/, '');
+        npState = { track: '__custom__', trackIdx: 0, text: base.toUpperCase(), jpText: '', active: true, showStartSec: nowSec, fadeStartSec: nowSec + 5, customShown: true };
+      }
+    } else if (npEl) {
+      const curTrack = native.audio?.BgmGetCurrent?.() || '';
+      if (curTrack && curTrack !== 'silence' && curTrack !== 'none' && curTrack !== npState.track) {
+        npState.track = curTrack;
+        if (npEl.classList.contains('hidden')) {
+          try { window.__trdrShowNowPlaying?.(curTrack); } catch {}
+        }
+      }
+      const isHidden = npEl.classList.contains('hidden');
+      const txt = (npEl.textContent || '').trim();
+      const jpTxt = npJpEl && !npJpEl.classList.contains('hidden') ? (npJpEl.textContent || '').trim() : '';
+      if (!isHidden && txt) {
+        if (!npState.active || npState.text !== txt) {
+          npState = { track: npState.track, text: txt, jpText: jpTxt, active: true, showStartSec: nowSec, fadeStartSec: -1, customShown: false };
+        } else if (jpTxt) {
+          npState.jpText = jpTxt;
+        }
+      } else if (npState.active && npState.fadeStartSec < 0) {
+        npState.fadeStartSec = nowSec;
+      }
+    }
+
+    if (!npState.text) return;
+    let alpha = npState.showStartSec >= 0 ? Math.min(1, Math.max(0, (nowSec - npState.showStartSec) / 0.8)) : 1;
+    if (npState.fadeStartSec >= 0) {
+      const fadeElapsed = nowSec - npState.fadeStartSec;
+      if (fadeElapsed >= 2.0) {
+        npState.active = false;
+        npState.text = '';
+        npState.jpText = '';
+        return;
+      }
+      if (fadeElapsed > 0) alpha *= 1 - fadeElapsed / 2.0;
+    }
+    if (alpha <= 0.005) return;
+
+    const hk = height / 1080;
+    const npCfg = hudLayout?.nowPlaying;
+    const npDx = (Number(npCfg?.dx) || 0) * hk;
+    const npDy = (Number(npCfg?.dy) || 0) * hk;
+    const npScale = Math.max(0.5, Math.min(1.5, Number(npCfg?.scale) || 1));
+    const cx = width / 2 + npDx;
+    const drawNpLine = (text, fontPx, yPos, baseline, baseAlpha) => {
+      if (!text) return;
+      ctx.save();
+      ctx.globalAlpha = baseAlpha;
+      ctx.font = `normal ${fontPx}px ${REF_FONT}`;
+      ctx.textBaseline = baseline;
+      ctx.shadowColor = '#000000';
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 2 * hk;
+      ctx.shadowBlur = 4 * hk;
+
+      const icon = '\u01FF'; // TETR.IO HUN font music note glyph
+      const iconGap = 0.25 * fontPx;
+      const iconW = ctx.measureText(icon).width;
+      const textW = ctx.measureText(text).width;
+      const totalW = iconW + iconGap + textW;
+      const startX = cx - totalW / 2;
+
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+      ctx.fillText(icon, startX, yPos);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(text, startX + iconW + iconGap, yPos);
+      ctx.restore();
+    };
+
+    if (singleplayer) {
+      const topY = 56 * hk + npDy;
+      drawNpLine(npState.text, 24 * hk * npScale, topY, 'top', alpha);
+      if (npState.jpText) {
+        drawNpLine(npState.jpText, 12.8 * hk * npScale, topY + 26 * hk * npScale, 'top', alpha * 0.5);
+      }
+    } else {
+      drawNpLine(npState.text, 24 * hk * npScale, height - ((npState.jpText ? 82 : 72) * hk - npDy), 'bottom', alpha);
+      if (npState.jpText) {
+        drawNpLine(npState.jpText, 12.8 * hk * npScale, height - (60 * hk - npDy), 'bottom', alpha * 0.5);
+      }
+    }
   };
 
   // Round Score Screen: TETR.IO's #scoreslide (big score between rounds), drawn from its CSS
@@ -1036,6 +1187,51 @@ window.__runReplayExport = async function ({
   try {
     if (window.__tpWantConnectedSkin) window.DEVHOOK_CONNECTED_SKIN?.();
     await window.__tpEnsureCustomSfx?.(native.audio?._context || window.__offlinePrimaryAudioCtx);
+  } catch {}
+  // Custom BGM (Customize > Audio): supports a multi-track playlist, plays sequentially with fade-out at each song's end,
+  // loops back to the first track, while winner & result screens keep their own music
+  const CUSTOM_BGM_GAIN = 0.75;
+  const loadCustomBgmList = async (sr) => {
+    if (bgmMode !== 'custom' || isZenith || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
+    const rawList = Array.isArray(native.settings?.video?.custombgmlist) && native.settings.video.custombgmlist.length > 0
+      ? native.settings.video.custombgmlist
+      : (String(native.settings?.video?.custombgm || '').trim()
+        ? [{ path: String(native.settings?.video?.custombgm).trim(), title: String(native.settings?.video?.custombgmtitle || '').trim(), artist: '' }]
+        : []);
+    if (!rawList.length) return null;
+    const key = JSON.stringify([sr, rawList]);
+    const cached = window.__trdrCustomBgmList;
+    if (cached && cached.key === key) return cached.tracks;
+    const tracks = [];
+    for (const item of rawList) {
+      const p = String(item?.path || '').trim();
+      if (!p) continue;
+      try {
+        const bytes = await bridge.readFile(p);
+        const buffer = await new OfflineAudioContext(2, 1, sr).decodeAudioData(bytes);
+        if (buffer.length > 0) {
+          tracks.push({
+            path: p,
+            title: String(item?.title || '').trim(),
+            artist: String(item?.artist || '').trim(),
+            buffer,
+            duration: buffer.length / buffer.sampleRate,
+          });
+        }
+      } catch (e) {
+        console.warn('[trdr] custom BGM track could not be loaded:', p, e);
+      }
+    }
+    if (!tracks.length) {
+      bridge.sendProgress({ stage: 'Custom BGM could not be read, using TETR.IO music', progress: 0.9 });
+      return null;
+    }
+    window.__trdrCustomBgmList = { key, tracks };
+    return tracks;
+  };
+  try {
+    const preCtx = window.__offlinePrimaryAudioCtx || native.audio?._context;
+    customBgmTracks = await loadCustomBgmList(preCtx?.sampleRate || 48000);
   } catch {}
   const wallStart = window.__timeline.wallNow();
 
@@ -1489,24 +1685,38 @@ window.__runReplayExport = async function ({
           slideFrac = u;
         }
 
-        const scale = height / 1080;
+        const baseScale = height / 1080;
         const isTwo = !singleplayer && loadedProfiles[1];
-        const maxW = Math.round((isTwo ? 640 : 740) * scale);
-        const maxH = Math.round((isTwo ? 380 : 420) * scale);
-        const marginX = Math.round(32 * scale);
+        const marginX = Math.round(32 * baseScale);
 
         const drawProfileCard = (prof, side) => {
           if (!prof || !prof.cardImg) return;
+          const pCfg = side === 1 && hudLayout?.profile2 ? hudLayout.profile2 : hudLayout?.profile;
+          const pScale = Math.max(0.5, Math.min(1.5, Number(pCfg?.scale) || 1));
+          const pDxRaw = Number(pCfg?.dx) || 0;
+          const pDyRaw = Number(pCfg?.dy) || 0;
+          const pDx = pDxRaw * baseScale;
+          const pDy = pDyRaw * baseScale;
+          const scale = baseScale * pScale;
+          const maxW = Math.round((isTwo ? 640 : 740) * scale);
+          const maxH = Math.round((isTwo ? 380 : 420) * scale);
           const imgW = prof.cardImg.naturalWidth || prof.cardImg.width || maxW;
           const imgH = prof.cardImg.naturalHeight || prof.cardImg.height || Math.round(maxW * 0.45);
           const fit = Math.min(maxW / imgW, maxH / imgH);
           const drawW = Math.round(imgW * fit);
           const drawH = Math.round(imgH * fit);
-          const cardY = Math.round(height - drawH - 28 * scale);
+          // Blend from bottom-aligned (dy = 0) to top-aligned when dragged up so P1 & P2 align evenly and never clip at the top
+          const topBlend = Math.max(0, Math.min(1, -pDyRaw / 500));
+          const bottomAnchoredY = height - drawH - 28 * baseScale + pDy;
+          const topAnchoredY = (1080 - (isTwo ? 240 : 280) * pScale - 28 + pDyRaw) * baseScale;
+          const rawCardY = bottomAnchoredY * (1 - topBlend) + topAnchoredY * topBlend;
+          const minY = Math.round(16 * baseScale);
+          const maxY = Math.max(minY, Math.round(height - drawH - 16 * baseScale));
+          const cardY = Math.max(minY, Math.min(maxY, Math.round(rawCardY)));
           const isRight = side === 1;
           const baseX = isTwo
-            ? (isRight ? width - marginX - drawW : marginX)
-            : Math.round((width - drawW) / 2);
+            ? (isRight ? width - marginX - drawW : marginX) + pDx
+            : Math.round((width - drawW) / 2 + pDx);
           const offsetX = isTwo
             ? (isRight ? 1 : -1) * Math.round(70 * scale * slideFrac)
             : 0;
@@ -1540,6 +1750,8 @@ window.__runReplayExport = async function ({
           }
         }
       }
+
+      drawNowPlayingToast();
 
       await emitFrame();
 
@@ -1785,6 +1997,8 @@ window.__runReplayExport = async function ({
             alpha: 1 - slideU,
           });
         }
+
+        drawNowPlayingToast();
 
         await emitFrame({ forceKeyFrame: vf === 0 });
 
@@ -2503,47 +2717,45 @@ window.__runReplayExport = async function ({
   }
   bridge.sendProgress({ stage: 'Mixing BGM & SFX audio...', progress: 0.9 });
 
-  // Custom BGM (Customize > Audio): replaces TETR.IO's music during gameplay and loops through every round;
-  // the winner & result screens keep their own music
-  const CUSTOM_BGM_GAIN = 0.75;
-  const loadCustomBgm = async (sr) => {
-    const p = String(native.settings?.video?.custombgm || '').trim();
-    // Quick Play (Zenith) keeps its own floor-by-floor music, like the custom background
-    if (bgmMode !== 'custom' || isZenith || !p || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
-    const cached = window.__trdrCustomBgm;
-    if (cached && cached.path === p && cached.sr === sr) return cached.buffer;
-    try {
-      const bytes = await bridge.readFile(p);
-      const buffer = await new OfflineAudioContext(2, 1, sr).decodeAudioData(bytes);
-      window.__trdrCustomBgm = { path: p, sr, buffer };
-      return buffer;
-    } catch (e) {
-      console.warn('[trdr] custom BGM could not be loaded:', e);
-      bridge.sendProgress({ stage: 'Custom BGM could not be read, using TETR.IO music', progress: 0.9 });
-      return null;
-    }
-  };
-  // Writes the song into [0, endSample) of the arrays (replace = music-only arrays, else added onto the mix)
-  const mixCustomBgm = (left, right, total, buffer, songStartSec, endSample, sr, replace, beginSample = 0) => {
-    const c0 = buffer.getChannelData(0);
-    const c1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : c0;
-    const len = buffer.length;
-    if (!len) return;
+  // Writes the playlist sequentially into [beginSample, endSample) with a 1.5s fade-out at the end of every song
+  const mixCustomBgm = (left, right, total, tracks, songStartSec, endSample, sr, replace, beginSample = 0) => {
+    if (!Array.isArray(tracks) || !tracks.length) return;
     const gain = bgmVolume * CUSTOM_BGM_GAIN;
     const end = Math.min(total, endSample);
-    const fadeLen = Math.round(0.5 * sr);
-    let pos = Math.round(songStartSec * sr) % len;
-    // silent until the song starts (first GO!)
+    const endFadeLen = Math.round(0.5 * sr);
     if (replace) {
       for (let j = 0; j < Math.min(end, beginSample); j++) {
         left[j] = 0;
         right[j] = 0;
       }
     }
+    const chData = tracks.map((tr) => ({
+      c0: tr.buffer.getChannelData(0),
+      c1: tr.buffer.numberOfChannels > 1 ? tr.buffer.getChannelData(1) : tr.buffer.getChannelData(0),
+      len: tr.buffer.length,
+      songFadeLen: Math.min(Math.round(1.5 * sr), Math.floor(tr.buffer.length * 0.25)),
+    }));
+    const totalSamplesCycle = chData.reduce((s, d) => s + d.len, 0);
+    if (!totalSamplesCycle) return;
+    let initOffset = Math.round(Math.max(0, songStartSec) * sr) % totalSamplesCycle;
+    let trackIdx = 0;
+    let trackPos = 0;
+    for (let k = 0; k < chData.length; k++) {
+      if (initOffset < chData[k].len) {
+        trackIdx = k;
+        trackPos = initOffset;
+        break;
+      }
+      initOffset -= chData[k].len;
+    }
     for (let j = Math.max(0, beginSample); j < end; j++) {
-      const g = j > end - fadeLen && end < total ? (gain * (end - j)) / fadeLen : gain;
-      const l = c0[pos] * g;
-      const r = c1[pos] * g;
+      const cur = chData[trackIdx];
+      let g = j > end - endFadeLen && end < total ? (gain * (end - j)) / endFadeLen : gain;
+      if (cur.songFadeLen > 0 && trackPos >= cur.len - cur.songFadeLen) {
+        g *= Math.max(0, (cur.len - trackPos) / cur.songFadeLen);
+      }
+      const l = cur.c0[trackPos] * g;
+      const r = cur.c1[trackPos] * g;
       if (replace) {
         left[j] = l;
         right[j] = r;
@@ -2551,7 +2763,10 @@ window.__runReplayExport = async function ({
         left[j] = Math.max(-1, Math.min(1, left[j] + l));
         right[j] = Math.max(-1, Math.min(1, right[j] + r));
       }
-      if (++pos >= len) pos = 0;
+      if (++trackPos >= cur.len) {
+        trackIdx = (trackIdx + 1) % chData.length;
+        trackPos = 0;
+      }
     }
   };
   const totalTimelineSec = Math.max(0.1, window.__timeline.seconds + 0.1);
@@ -2562,7 +2777,7 @@ window.__runReplayExport = async function ({
     // Clip: only mix the clip's own few seconds
     const rr = roundRanges[0];
     const durSec = (rr.endFrame - rr.startFrame) / fps;
-    const customBgm = await loadCustomBgm(audioCtx.sampleRate || 48000);
+    const customBgm = customBgmTracks || (await loadCustomBgmList(audioCtx.sampleRate || 48000));
     const mix = await audioCtx.__renderOfflineMixWindow(rr.audioStartSec, durSec, { bgmVolume: customBgm ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;
     if (customBgm) mixCustomBgm(mix.left, mix.right, mix.totalSamples, customBgm, rr.audioStartSec, mix.totalSamples, sampleRate, false);
@@ -2578,7 +2793,7 @@ window.__runReplayExport = async function ({
     }
   } else if (audioCtx && typeof audioCtx.__renderOfflineMix === 'function') {
     // Mix the music on the video clock so it doesn't jump between rounds
-    const customBgm = await loadCustomBgm(audioCtx.sampleRate || 48000);
+    const customBgm = customBgmTracks || (await loadCustomBgmList(audioCtx.sampleRate || 48000));
     const splitBgm = roundRanges.length > 1 || Boolean(customBgm);
     const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume: splitBgm ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;

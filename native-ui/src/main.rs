@@ -121,9 +121,11 @@ fn parse_render_job(opts: &Value) -> RenderJob {
         sfx_volume: opts.get("sfxVolume").and_then(|n| n.as_f64()).unwrap_or(1.0) as f32,
         engine_settings: opts.get("engineSettings").cloned().unwrap_or_else(|| json!({})),
         tetrio_plus: opts.get("tetrioPlus").cloned().unwrap_or(Value::Null),
+        hud_layout: opts.get("hudLayout").cloned().unwrap_or(Value::Null),
         countdown: opts.get("countdown").and_then(|b| b.as_bool()).unwrap_or(false),
         first_round_countdown: opts.get("firstRoundCountdown").and_then(|b| b.as_bool()).unwrap_or(true),
         show_profile: opts.get("showProfile").and_then(|b| b.as_bool()).unwrap_or(true),
+        show_now_playing: opts.get("showNowPlaying").and_then(|b| b.as_bool()).unwrap_or(false),
         show_scoreboard: opts.get("showScoreboard").and_then(|b| b.as_bool()).unwrap_or(true),
         show_winner_screen: opts.get("showWinnerScreen").and_then(|b| b.as_bool()).unwrap_or(true),
         show_result_screen: opts.get("showResultScreen").and_then(|b| b.as_bool()).unwrap_or(true),
@@ -417,16 +419,25 @@ fn handle_ipc_request(
         "pickMedia" => {
             let is_bgm = args.get("kind").and_then(|s| s.as_str()) == Some("bgm");
             std::thread::spawn(move || {
-                let dlg = if is_bgm {
-                    rfd::FileDialog::new()
-                        .set_title("Select Custom BGM")
+                if is_bgm {
+                    let paths = rfd::FileDialog::new()
+                        .set_title("Select Custom BGM (one or more audio files)")
                         .add_filter("Audio", &["mp3", "ogg", "wav", "flac", "m4a", "aac", "opus"])
-                } else {
-                    rfd::FileDialog::new()
-                        .set_title("Select Custom Background")
-                        .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
-                };
-                let path = dlg
+                        .pick_files()
+                        .map(|list| {
+                            Value::Array(
+                                list.into_iter()
+                                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                                    .collect(),
+                            )
+                        })
+                        .unwrap_or(Value::Null);
+                    send_resolve(&proxy, id, true, paths);
+                    return;
+                }
+                let path = rfd::FileDialog::new()
+                    .set_title("Select Custom Background")
+                    .add_filter("Image", &["jpg", "jpeg", "png", "webp"])
                     .pick_file()
                     .map(|p| Value::String(p.to_string_lossy().to_string()))
                     .unwrap_or(Value::Null);

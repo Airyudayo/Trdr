@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { BrowserWindow, session, ipcMain } = require('electron');
 const session_ = session;
@@ -20,6 +21,174 @@ function getFfmpegPath(cacheDir = null) {
     if (fs.existsSync(userBin)) return userBin;
   }
   return 'ffmpeg';
+}
+
+function extractYouTubeId(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    if (host === 'youtu.be') return u.pathname.slice(1).split('/')[0] || null;
+    if (host === 'youtube.com' || host === 'music.youtube.com' || host === 'm.youtube.com') {
+      if (u.pathname === '/watch') return u.searchParams.get('v');
+      const m = u.pathname.match(/^\/(?:shorts|live|embed)\/([^/?#]+)/);
+      if (m) return m[1];
+    }
+  } catch {}
+  return null;
+}
+
+function runProcess(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    proc.stdout.on('data', (c) => { stdout += c.toString(); });
+    proc.stderr.on('data', (c) => { stderr += c.toString(); });
+    proc.on('error', (err) => reject(err));
+    proc.on('close', (code) => {
+      if (code === 0) resolve({ stdout, stderr });
+      else reject(new Error(`${cmd} exited with code ${code}: ${stderr.slice(-500) || stdout.slice(-500)}`));
+    });
+  });
+}
+
+async function ensureYtDlp(cacheDir, onProgress = () => {}) {
+  try {
+    await runProcess('yt-dlp', ['--version']);
+    return 'yt-dlp';
+  } catch {}
+  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const binDir = path.join(path.dirname(path.resolve(cacheDir)), 'bin');
+  const localBin = path.join(binDir, binName);
+  if (fs.existsSync(localBin) && fs.statSync(localBin).size > 0) return localBin;
+
+  await fsp.mkdir(binDir, { recursive: true });
+  onProgress({ stage: 'Downloading yt-dlp for URL audio...', progress: 0.01 });
+  const dlUrl = `https://github.com/yt-dlp/yt-dlp/releases/latest/download/${binName}`;
+  const res = await fetch(dlUrl, { redirect: 'follow' });
+  if (!res.ok) throw new Error(`Failed to download yt-dlp (HTTP ${res.status})`);
+  const ab = await res.arrayBuffer();
+  const tmp = `${localBin}.part`;
+  await fsp.writeFile(tmp, Buffer.from(ab));
+  if (process.platform !== 'win32') await fsp.chmod(tmp, 0o755);
+  await fsp.rename(tmp, localBin);
+  return localBin;
+}
+
+async function fetchYouTubeTitle(urlStr) {
+  if (!extractYouTubeId(urlStr)) return '';
+  try {
+    const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(urlStr)}&format=json`, { redirect: 'follow' });
+    if (!res.ok) return '';
+    const data = await res.json();
+    return String(data?.title || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+async function resolveCustomMediaUrl(rawValue, kind, cacheDir, onProgress = () => {}) {
+  const val = String(rawValue || '').trim();
+  if (!val || !/^https?:\/\//i.test(val)) return { path: val, title: '' };
+
+  const mediaDir = path.join(cacheDir, 'custom-media');
+  await fsp.mkdir(mediaDir, { recursive: true });
+  const hash = crypto.createHash('sha256').update(`${kind}:${val}`).digest('hex').slice(0, 20);
+  const titleFile = path.join(mediaDir, `${hash}.title`);
+
+  const existing = (await fsp.readdir(mediaDir).catch(() => []))
+    .find((f) => f.startsWith(`${hash}.`) && !f.endsWith('.title') && !f.endsWith('.part'));
+  if (existing) {
+    const filePath = path.join(mediaDir, existing);
+    const st = await fsp.stat(filePath).catch(() => null);
+    if (st?.size > 0) {
+      let title = (await fsp.readFile(titleFile, 'utf8').catch(() => '')).trim();
+      if (!title && kind === 'bgm') {
+        title = await fetchYouTubeTitle(val);
+        if (!title) {
+          try {
+            const ytDlp = await ensureYtDlp(cacheDir, onProgress);
+            const { stdout } = await runProcess(ytDlp, ['--no-playlist', '--get-title', val]);
+            title = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || '';
+          } catch {}
+        }
+        if (title) await fsp.writeFile(titleFile, title).catch(() => {});
+      }
+      return { path: filePath, title };
+    }
+  }
+
+  onProgress({ stage: `Downloading custom ${kind === 'bg' ? 'background' : 'BGM'} from URL...`, progress: 0.01 });
+
+  if (kind === 'bg') {
+    const ytId = extractYouTubeId(val);
+    const targetUrl = ytId ? `https://i.ytimg.com/vi/${ytId}/maxresdefault.jpg` : val;
+    let res = await fetch(targetUrl, { redirect: 'follow' });
+    if (!res.ok && ytId) res = await fetch(`https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`, { redirect: 'follow' });
+    if (!res.ok) throw new Error(`Failed to fetch background URL (HTTP ${res.status})`);
+    const ct = (res.headers.get('content-type') || '').toLowerCase();
+    const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : '.jpg';
+    const outPath = path.join(mediaDir, `${hash}${ext}`);
+    await fsp.writeFile(outPath, Buffer.from(await res.arrayBuffer()));
+    return { path: outPath, title: '' };
+  }
+
+  // BGM: direct audio link or YouTube/media link via yt-dlp
+  const directExtMatch = new URL(val).pathname.match(/\.(mp3|ogg|wav|flac|m4a|aac|opus)$/i);
+  if (directExtMatch) {
+    const res = await fetch(val, { redirect: 'follow' });
+    if (!res.ok) throw new Error(`Failed to fetch BGM URL (HTTP ${res.status})`);
+    const ext = directExtMatch[0].toLowerCase();
+    const outPath = path.join(mediaDir, `${hash}${ext}`);
+    await fsp.writeFile(outPath, Buffer.from(await res.arrayBuffer()));
+    const rawName = decodeURIComponent(path.basename(new URL(val).pathname, ext));
+    await fsp.writeFile(titleFile, rawName).catch(() => {});
+    return { path: outPath, title: rawName };
+  }
+
+  const ytDlp = await ensureYtDlp(cacheDir, onProgress);
+  const ffmpegBin = getFfmpegPath(cacheDir);
+  const ffmpegDir = path.isAbsolute(ffmpegBin) ? path.dirname(ffmpegBin) : null;
+  const outTpl = path.join(mediaDir, `${hash}.%(ext)s`);
+  const ytArgs = [
+    '--no-playlist',
+    '-f', 'bestaudio',
+    '-x', '--audio-format', 'mp3',
+    '--no-simulate',
+    '--print', 'title',
+    '-o', outTpl,
+  ];
+  if (ffmpegDir) ytArgs.push('--ffmpeg-location', ffmpegDir);
+  ytArgs.push(val);
+  const { stdout } = await runProcess(ytDlp, ytArgs);
+  let title = stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('[')).pop() || '';
+  if (!title) title = await fetchYouTubeTitle(val);
+  if (title) await fsp.writeFile(titleFile, title).catch(() => {});
+  const saved = (await fsp.readdir(mediaDir).catch(() => []))
+    .find((f) => f.startsWith(`${hash}.`) && !f.endsWith('.title') && !f.endsWith('.part'));
+  if (!saved) throw new Error('yt-dlp finished but no audio file was produced.');
+  return { path: path.join(mediaDir, saved), title };
+}
+
+async function resolveCustomBgmList(videoOverrides, cacheDir, onProgress = () => {}) {
+  const rawList = Array.isArray(videoOverrides.custombgmlist) && videoOverrides.custombgmlist.length > 0
+    ? videoOverrides.custombgmlist
+    : (videoOverrides.custombgm ? [{ source: videoOverrides.custombgm, title: '', artist: '' }] : []);
+  const resolved = [];
+  for (const item of rawList) {
+    const src = String(item?.source || '').trim();
+    if (!src) continue;
+    const r = await resolveCustomMediaUrl(src, 'bgm', cacheDir, onProgress);
+    if (!r.path) continue;
+    resolved.push({
+      path: r.path,
+      title: String(item?.title || '').trim() || r.title || '',
+      artist: String(item?.artist || '').trim(),
+    });
+  }
+  videoOverrides.custombgmlist = resolved;
+  videoOverrides.custombgm = resolved[0]?.path || '';
+  videoOverrides.custombgmtitle = resolved[0]?.title || '';
 }
 
 function runFfmpeg(args, cacheDir = null) {
@@ -527,9 +696,11 @@ async function renderReplay({
   sfxVolume = 1,
   engineSettings = null,
   tetrioPlus = null,
+  hudLayout = null,
   countdown = false,
   firstRoundCountdown = true,
   showProfile = true,
+  showNowPlaying = false,
   showHeader = false,
   showScoreboard = true,
   showWinnerScreen = true,
@@ -639,6 +810,11 @@ async function renderReplay({
   }
 
   const videoOverrides = { ...(engineSettings || {}) };
+  if (!isZenith && videoOverrides.custombg) {
+    const resolvedBg = await resolveCustomMediaUrl(videoOverrides.custombg, 'bg', cacheDir, onProgress);
+    videoOverrides.custombg = resolvedBg.path;
+  }
+  await resolveCustomBgmList(videoOverrides, cacheDir, onProgress);
   if (videoOverrides.actiontext === 'onlyimportant') videoOverrides.actiontext = 'some';
   else if (videoOverrides.actiontext === 'none') videoOverrides.actiontext = 'off';
   if (typeof videoOverrides.particles === 'number' && Number.isFinite(videoOverrides.particles)) {
@@ -666,7 +842,7 @@ async function renderReplay({
 
   const partition = `tetrio-render-${Date.now()}`;
   const ses = session.fromPartition(partition, { cache: false });
-  const customBackground = isZenith ? '' : String(engineSettings?.custombg || '');
+  const customBackground = isZenith ? '' : String(videoOverrides.custombg || '');
   await installOfflineClientProtocol(ses, cacheDir, { appearance, graphicsPreset, videoOverrides, customBackground });
 
   const onProgressIpc = (_ev, data) => {
@@ -789,7 +965,9 @@ async function renderReplay({
         countdown: effectiveCountdown,
         firstRoundCountdown: effectiveFirstRoundCountdown,
         showProfile: !clip && Boolean(showProfile),
+        showNowPlaying: Boolean(showNowPlaying),
         roundScreen: useRoundScreen,
+        hudLayout,
         encoder,
         crf,
         clip: clip ? { startSec: Math.max(0, Number(clip.startSec) || 0), durSec: Math.max(0.5, Number(clip.durSec) || 3) } : null,
@@ -1086,9 +1264,16 @@ function createClipServer({ cacheDir, emit }) {
   };
 
   const renderOne = async (msg) => {
-    const opts = msg.options || {};
+    const rawOpts = msg.options || {};
+    const engineSettings = { ...(rawOpts.engineSettings || {}) };
     const id = msg.id;
     const progress = (p) => emit({ type: 'clip-progress', id, stage: p.stage, progress: p.progress });
+    if (engineSettings.custombg) {
+      const resolvedBg = await resolveCustomMediaUrl(engineSettings.custombg, 'bg', cacheDir, progress);
+      engineSettings.custombg = resolvedBg.path;
+    }
+    await resolveCustomBgmList(engineSettings, cacheDir, progress);
+    const opts = { ...rawOpts, engineSettings };
     const key = JSON.stringify([opts.replayPath, opts.graphicsPreset || 'high', opts.appearancePath || '', Boolean(opts.swapSides), String(opts.engineSettings?.custombg || ''), opts.tetrioPlus || null]);
     if (!session || session.key !== key) {
       await closeSession();
@@ -1129,12 +1314,14 @@ function createClipServer({ cacheDir, emit }) {
           scoreboard: parsed.scoreboard,
           players: parsed.players || [],
           roundCount: parsed.roundCount,
+          hudLayout: opts.hudLayout || null,
           bgOpacity: Number(opts.bgOpacity ?? 85),
           bgmVolume: Number(opts.bgmVolume ?? 1),
           sfxVolume: Number(opts.sfxVolume ?? 1),
           countdown: !s.isZenith && Boolean(opts.countdown),
           firstRoundCountdown: !s.isZenith && opts.firstRoundCountdown !== false,
           showProfile: false,
+          showNowPlaying: Boolean(opts.showNowPlaying),
           encoder: 'auto',
           crf: 18,
           clip: {

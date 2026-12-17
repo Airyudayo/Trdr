@@ -33,9 +33,11 @@ pub struct RenderJob {
     pub sfx_volume: f32,
     pub engine_settings: Value,
     pub tetrio_plus: Value,
+    pub hud_layout: Value,
     pub countdown: bool,
     pub first_round_countdown: bool,
     pub show_profile: bool,
+    pub show_now_playing: bool,
     pub show_scoreboard: bool,
     pub show_winner_screen: bool,
     pub show_result_screen: bool,
@@ -284,9 +286,14 @@ fn render_args(job: RenderJob) -> Vec<String> {
         args.push("--tetrio-plus".to_string());
         args.push(job.tetrio_plus.to_string());
     }
+    if !job.hud_layout.is_null() {
+        args.push("--hud-layout".to_string());
+        args.push(job.hud_layout.to_string());
+    }
     args.push(if job.countdown { "--countdown" } else { "--no-countdown" }.to_string());
     args.push(if job.first_round_countdown { "--first-countdown" } else { "--no-first-countdown" }.to_string());
     args.push(if job.show_profile { "--profile" } else { "--no-profile" }.to_string());
+    args.push(if job.show_now_playing { "--now-playing" } else { "--no-now-playing" }.to_string());
     args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
     args.push(if job.show_winner_screen { "--winner-screen" } else { "--no-winner-screen" }.to_string());
     args.push(if job.show_result_screen { "--result-screen" } else { "--no-result-screen" }.to_string());

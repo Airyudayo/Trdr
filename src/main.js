@@ -38,6 +38,7 @@ function parseCliArgs(argv) {
     sfxVolume: 1,
     engineSettings: null,
     tetrioPlus: null,
+    hudLayout: null,
     countdown: false,
     firstRoundCountdown: true,
     profile: true,
@@ -83,6 +84,12 @@ function parseCliArgs(argv) {
       } catch {
         opts.tetrioPlus = null;
       }
+    } else if (a === '--hud-layout') {
+      try {
+        opts.hudLayout = JSON.parse(rest[++i] || 'null');
+      } catch {
+        opts.hudLayout = null;
+      }
     }
     else if (a === '--no-countdown') opts.countdown = false;
     else if (a === '--countdown') opts.countdown = true;
@@ -90,6 +97,8 @@ function parseCliArgs(argv) {
     else if (a === '--first-countdown') opts.firstRoundCountdown = true;
     else if (a === '--no-profile') opts.profile = false;
     else if (a === '--profile') opts.profile = true;
+    else if (a === '--no-now-playing') opts.nowPlaying = false;
+    else if (a === '--now-playing') opts.nowPlaying = true;
     else if (a === '--no-scoreboard') opts.scoreboard = false;
     else if (a === '--scoreboard') opts.scoreboard = true;
     else if (a === '--no-winner-screen') opts.winnerScreen = false;
@@ -237,9 +246,11 @@ Options:
     sfxVolume: opts.sfxVolume,
     engineSettings: opts.engineSettings || undefined,
     tetrioPlus: opts.tetrioPlus || undefined,
+    hudLayout: opts.hudLayout || undefined,
     countdown: opts.countdown,
     firstRoundCountdown: opts.firstRoundCountdown,
     showProfile: opts.profile,
+    showNowPlaying: opts.nowPlaying === true,
     showHeader: opts.header,
     showScoreboard: opts.scoreboard,
     showWinnerScreen: opts.winnerScreen,

@@ -298,7 +298,7 @@ pub fn fetch_replay_by_id(raw: &str, cache_dir: &Path) -> Result<(String, PathBu
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(1500));
         }
-        let resp: ureq::Response = match agent.get(&url).set("User-Agent", "Trdr/0.6.0").call() {
+        let resp: ureq::Response = match agent.get(&url).set("User-Agent", "Trdr/0.7.0").call() {
             Ok(r) => r,
             Err(ureq::Error::Status(404, _)) => return Err(format!("Replay {id} not found.")),
             Err(ureq::Error::Status(code, _)) => return Err(format!("Replay server error (HTTP {code}).")),

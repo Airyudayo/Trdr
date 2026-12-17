@@ -24,6 +24,7 @@
         <div id="tabIndicator" class="tab-indicator"></div>
         <button class="tab-btn active" data-tab="render" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10.5l5-3v9l-5-3z"/></svg>Render</button>
         <button class="tab-btn" data-tab="engine" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>Customize</button>
+        <button class="tab-btn is-collapsed" data-tab="hud" role="tab" aria-hidden="true" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="7" y="7" width="10" height="3" rx="1"/><rect x="6" y="13" width="4" height="5" rx="1"/><rect x="14" y="13" width="4" height="5" rx="1"/></svg>Layout</button>
         <button class="tab-btn" data-tab="info" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11v6M12 7v.5M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z"/></svg>About</button>
       </nav>
 
@@ -183,6 +184,10 @@
               <label id="splitRoundsLabel" class="check">
                 <input id="splitRoundsCheck" type="checkbox" />
                 <span>Split Round Clips</span>
+              </label>
+              <label id="nowPlayingLabel" class="check">
+                <input id="nowPlayingCheck" type="checkbox" />
+                <span>Show Now Playing</span>
               </label>
             </div>
 
@@ -359,7 +364,7 @@
             <div id="customBgField" class="field">
               <label for="customBgInput">Custom Background</label>
               <div class="input-row">
-                <input id="customBgInput" type="text" readonly placeholder="TETR.IO backgrounds" />
+                <input id="customBgInput" type="text" placeholder="Image path or URL" />
                 <button id="pickCustomBgBtn" type="button" class="btn btn-secondary">Browse</button>
                 <button id="clearCustomBgBtn" type="button" class="btn btn-secondary">Clear</button>
               </div>
@@ -408,12 +413,14 @@
                 </div>
               </div>
               <div id="customBgmField" class="field hidden">
-                <label for="customBgmInput">Music File</label>
+                <label for="customBgmInput">Music Files / URLs</label>
                 <div class="input-row">
-                  <input id="customBgmInput" type="text" readonly placeholder="Choose an audio file" />
+                  <input id="customBgmInput" type="text" placeholder="Audio path or URL (YouTube, direct link)" />
+                  <button id="addCustomBgmUrlBtn" type="button" class="btn btn-secondary">Add</button>
                   <button id="pickCustomBgmBtn" type="button" class="btn btn-secondary">Browse</button>
                   <button id="clearCustomBgmBtn" type="button" class="btn btn-secondary">Clear</button>
                 </div>
+                <div id="customBgmPlaylist" class="bgm-playlist hidden"></div>
               </div>
             </div>
           </section>
@@ -562,7 +569,148 @@
       </div>
     </section>
 
-    <!-- TAB 3: INFO -->
+    <!-- TAB 3: HUD -->
+    <section id="tab-hud" class="tab-panel">
+      <div class="grid">
+        <section class="card" style="grid-column: 1 / -1;">
+          <div class="card-head-row">
+            <h2>Layout Editor</h2>
+            <div class="hud-toolbar">
+              <button id="hudModeBtn" type="button" class="btn btn-secondary btn-sm">Preview: 2P Versus</button>
+              <button id="hudResetAllBtn" type="button" class="btn btn-secondary btn-sm">Reset All</button>
+            </div>
+          </div>
+          <p class="field-hint" style="margin: 0;">Drag Board, Scoreboard, or Profile directly on the canvas, or fine-tune offsets &amp; scale below. Positions scale proportionally at 720p, 1080p, and 1440p.</p>
+          <div id="hudStage" class="hud-stage">
+            <div class="hud-guide-v"></div>
+            <div class="hud-guide-h"></div>
+            <div id="hudBoxBoard" class="hud-box hud-box-board" data-hud-key="board" title="Drag to move Board">
+              <span>Board</span>
+              <small id="hudBoxBoardMeta">0, 0</small>
+            </div>
+            <div id="hudBoxScoreboard" class="hud-box hud-box-scoreboard" data-hud-key="scoreboard" title="Drag to move Scoreboard">
+              <span>Scoreboard</span>
+              <small id="hudBoxScoreboardMeta">0, 0 · 100%</small>
+            </div>
+            <div id="hudBoxProfile" class="hud-box hud-box-profile" data-hud-key="profile" title="Drag to move Profile">
+              <span>Profile</span>
+              <small id="hudBoxProfileMeta">0, 0 · 100%</small>
+            </div>
+            <div id="hudBoxProfile2" class="hud-box hud-box-profile" data-hud-key="profile" title="Drag to move Profile">
+              <span>Profile P2</span>
+              <small id="hudBoxProfile2Meta">0, 0 · 100%</small>
+            </div>
+            <div id="hudBoxNowPlaying" class="hud-box hud-box-nowplaying" data-hud-key="nowPlaying" title="Drag to move Now Playing">
+              <span>Now Playing</span>
+              <small id="hudBoxNowPlayingMeta">0, 0 · 100%</small>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head-row">
+            <h2>Board</h2>
+            <button id="hudResetBoardBtn" type="button" class="btn btn-secondary btn-sm">Reset</button>
+          </div>
+          <div class="two-col">
+            <div class="field">
+              <label for="hudBoardXRange">X Offset: <strong id="hudBoardXVal">0 px</strong></label>
+              <input id="hudBoardXRange" type="range" min="-600" max="600" step="2" value="0" />
+            </div>
+            <div class="field">
+              <label for="hudBoardYRange">Y Offset: <strong id="hudBoardYVal">0 px</strong></label>
+              <input id="hudBoardYRange" type="range" min="-400" max="400" step="2" value="0" />
+            </div>
+          </div>
+        </section>
+
+        <section id="hudScoreboardCard" class="card">
+          <div class="card-head-row">
+            <h2>Scoreboard</h2>
+            <button id="hudResetScoreboardBtn" type="button" class="btn btn-secondary btn-sm">Reset</button>
+          </div>
+          <div class="two-col">
+            <div class="field">
+              <label for="hudScoreboardXRange">X Offset: <strong id="hudScoreboardXVal">0 px</strong></label>
+              <input id="hudScoreboardXRange" type="range" min="-700" max="700" step="2" value="0" />
+            </div>
+            <div class="field">
+              <label for="hudScoreboardYRange">Y Offset: <strong id="hudScoreboardYVal">0 px</strong></label>
+              <input id="hudScoreboardYRange" type="range" min="-100" max="960" step="2" value="0" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="hudScoreboardScaleRange">Scale: <strong id="hudScoreboardScaleVal">100%</strong></label>
+            <input id="hudScoreboardScaleRange" type="range" min="50" max="150" step="1" value="100" />
+          </div>
+        </section>
+
+        <section id="hudProfileCard" class="card" style="grid-column: 1 / -1;">
+          <div class="card-head-row">
+            <h2>Profile</h2>
+            <div class="hud-toolbar">
+              <button id="hudProfileLinkBtn" type="button" class="icon-btn" title="Move P1 &amp; P2 together (Off)" aria-label="Move P1 &amp; P2 together">
+                <svg id="hudProfileLinkIcon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg>
+              </button>
+              <button id="hudResetProfileBtn" type="button" class="btn btn-secondary btn-sm">Reset</button>
+            </div>
+          </div>
+          <div class="two-col">
+            <div class="field">
+              <label for="hudProfileXRange">P1 X Offset: <strong id="hudProfileXVal">0 px</strong></label>
+              <input id="hudProfileXRange" type="range" min="-600" max="1200" step="2" value="0" />
+            </div>
+            <div class="field">
+              <label for="hudProfileYRange">P1 Y Offset: <strong id="hudProfileYVal">0 px</strong></label>
+              <input id="hudProfileYRange" type="range" min="-800" max="200" step="2" value="0" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="hudProfileScaleRange">P1 Scale: <strong id="hudProfileScaleVal">100%</strong></label>
+            <input id="hudProfileScaleRange" type="range" min="50" max="150" step="1" value="100" />
+          </div>
+          <div id="hudProfile2Controls" class="card-subhead">
+            <div class="two-col">
+              <div class="field">
+                <label for="hudProfile2XRange">P2 X Offset: <strong id="hudProfile2XVal">0 px</strong></label>
+                <input id="hudProfile2XRange" type="range" min="-1200" max="600" step="2" value="0" />
+              </div>
+              <div class="field">
+                <label for="hudProfile2YRange">P2 Y Offset: <strong id="hudProfile2YVal">0 px</strong></label>
+                <input id="hudProfile2YRange" type="range" min="-800" max="200" step="2" value="0" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="hudProfile2ScaleRange">P2 Scale: <strong id="hudProfile2ScaleVal">100%</strong></label>
+              <input id="hudProfile2ScaleRange" type="range" min="50" max="150" step="1" value="100" />
+            </div>
+          </div>
+        </section>
+
+        <section id="hudNowPlayingCard" class="card" style="grid-column: 1 / -1;">
+          <div class="card-head-row">
+            <h2>Now Playing</h2>
+            <button id="hudResetNowPlayingBtn" type="button" class="btn btn-secondary btn-sm">Reset</button>
+          </div>
+          <div class="two-col">
+            <div class="field">
+              <label for="hudNowPlayingXRange">X Offset: <strong id="hudNowPlayingXVal">0 px</strong></label>
+              <input id="hudNowPlayingXRange" type="range" min="-800" max="800" step="2" value="0" />
+            </div>
+            <div class="field">
+              <label for="hudNowPlayingYRange">Y Offset: <strong id="hudNowPlayingYVal">0 px</strong></label>
+              <input id="hudNowPlayingYRange" type="range" min="-980" max="980" step="2" value="0" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="hudNowPlayingScaleRange">Scale: <strong id="hudNowPlayingScaleVal">100%</strong></label>
+            <input id="hudNowPlayingScaleRange" type="range" min="50" max="150" step="1" value="100" />
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- TAB 4: INFO -->
     <section id="tab-info" class="tab-panel">
       <div class="grid">
         <section class="card">
@@ -614,6 +762,16 @@
           <label class="check">
             <input id="disableBlurCheck" type="checkbox" />
             <span>Disable Blur Effects</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="settings-group">
+        <h3>Experimental Options</h3>
+        <div class="field">
+          <label class="check">
+            <input id="expLayoutTabCheck" type="checkbox" />
+            <span>Layout Tab (Experimental)</span>
           </label>
         </div>
       </section>

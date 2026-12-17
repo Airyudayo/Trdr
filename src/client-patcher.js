@@ -316,6 +316,14 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'b2b_season1_size'
   );
 
+  // 15b. Expose TETR.IO's built-in Now Playing popup function ($i)
+  {
+    const npMatch = [...source.matchAll(/function ([\w$]+)\((\w+)\)\{if\(!(\w+)\.volume\.music\)return;const (\w+)=(\w+)\("now_playing"\)/g)];
+    if (npMatch.length === 1) {
+      source = source.replace(npMatch[0][0], `window.__trdrShowNowPlaying=${npMatch[0][1]};${npMatch[0][0]}`);
+    }
+  }
+
   // 16. Expose TETR.IO's "apply settings" & "rebuild filters" so the Engine preview can change settings live
   //     (background, invert, bloom, chromatic aberration are only applied by these). Optional: skipped if not found.
   // 17. Replay "next round" delay (1 s after the KO) can be stretched, so the Round Score Screen
