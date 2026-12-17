@@ -465,7 +465,10 @@ fn handle_ipc_request(
                 if kind == "sfx" {
                     let paths = rfd::FileDialog::new()
                         .set_title("Select Custom SFX (.tpse, .zip, .mp3, .ogg, .wav)")
-                        .add_filter("Custom SFX", &["tpse", "zip", "mp3", "ogg", "wav"])
+                        .add_filter("Custom SFX (.tpse, .zip, audio)", &["tpse", "zip", "mp3", "ogg", "wav"])
+                        .add_filter("TETR.IO+ Pack (.tpse)", &["tpse"])
+                        .add_filter("Audio (.mp3, .ogg, .wav)", &["mp3", "ogg", "wav"])
+                        .add_filter("ZIP Archive (.zip)", &["zip"])
                         .pick_files()
                         .map(|list| {
                             Value::Array(

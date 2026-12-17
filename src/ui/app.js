@@ -2508,6 +2508,13 @@ for (const [pickBtn, clearBtn, inputEl, kind] of [
     const picked = await window.api.pickTpAsset?.(kind);
     if (picked && inputEl) {
       inputEl.value = picked;
+      if (kind === 'tpse' && tpSfxPaths.length > 0) {
+        tpSfxPaths = [];
+        if (tpSfxPath) {
+          tpSfxPath.value = '';
+          tpSfxPath.title = '';
+        }
+      }
       onTetrioPlusChanged();
     }
   });
