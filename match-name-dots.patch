@@ -1,0 +1,15 @@
+diff --git a/src/injected/export-runner.js b/src/injected/export-runner.js
+index 2eb5bf2..bf48a55 100644
+--- a/src/injected/export-runner.js
++++ b/src/injected/export-runner.js
+@@ -284,7 +284,9 @@ window.__runReplayExport = async function ({
+     }
+   }
+   // Match Name (Versus replays): replaces VERSUS in the match title (scorebar, Round Score Screen, winner screen)
+-  const matchName = String(native.settings?.video?.matchname || '').trim().slice(0, 32).toUpperCase();
++  // TETR.IO's font draws consecutive dots as one low bar: turn … into ... and put thin spaces (U+2009) between dots
++  const matchName = String(native.settings?.video?.matchname || '').trim().slice(0, 32).toUpperCase()
++    .replace(/\u2026/g, '...').replace(/\.(?=\.)/g, '.\u2009');
+   if (matchName && scoreboard && !singleplayer && /^VERSUS\b/.test(String(scoreboard.title || ''))) {
+     scoreboard.title = String(scoreboard.title).replace(/^VERSUS/, matchName);
+   }
