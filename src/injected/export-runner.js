@@ -284,9 +284,9 @@ window.__runReplayExport = async function ({
     }
   }
   // Match Name (Versus replays): replaces VERSUS in the match title (scorebar, Round Score Screen, winner screen)
-  // TETR.IO's font draws consecutive dots as one low bar: turn … into ... and put thin spaces (U+2009) between dots
+  // TETR.IO's font draws consecutive dots as one low bar: turn … into ... and put thin spaces (U+2009) before and between the dots of a run (single dots untouched)
   const matchName = String(native.settings?.video?.matchname || '').trim().slice(0, 32).toUpperCase()
-    .replace(/\u2026/g, '...').replace(/\.(?=\.)/g, '.\u2009');
+    .replace(/\u2026/g, '...').replace(/([^\s.])(?=\.\.)/g, '$1\u2009').replace(/\.(?=\.)/g, '.\u2009');
   if (matchName && scoreboard && !singleplayer && /^VERSUS\b/.test(String(scoreboard.title || ''))) {
     scoreboard.title = String(scoreboard.title).replace(/^VERSUS/, matchName);
   }
