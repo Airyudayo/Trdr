@@ -1922,15 +1922,15 @@ window.__runReplayExport = async function ({
       const fH = isZenithTabs ? Math.round(36 * scale) : (fullFooterH > 0 && fullFooterH < height ? fullFooterH : 0);
       const fullImgScale = isZenithTabs ? (fullResultImg.width / width) : 1;
       // Where the Full stats actually are in the capture (the page is transparent around them)
-      const contentRows = (img) => {
+      const contentRows = (img, srcH = img.height) => {
         try {
           const w = Math.max(1, Math.round(img.width / 4));
-          const h = Math.max(1, Math.round(img.height / 4));
+          const h = Math.max(1, Math.round(srcH / 4));
           const c = document.createElement('canvas');
           c.width = w;
           c.height = h;
           const cx2 = c.getContext('2d');
-          cx2.drawImage(img, 0, 0, w, h);
+          cx2.drawImage(img, 0, 0, img.width, srcH, 0, 0, w, h);
           const d = cx2.getImageData(0, 0, w, h).data;
           let top = -1;
           let bottom = -1;
@@ -1943,7 +1943,7 @@ window.__runReplayExport = async function ({
               }
             }
           }
-          return top < 0 ? null : { top: (top * img.height) / h, bottom: ((bottom + 1) * img.height) / h };
+          return top < 0 ? null : { top: (top * srcH) / h, bottom: ((bottom + 1) * srcH) / h };
         } catch {
           return null;
         }
@@ -1953,9 +1953,29 @@ window.__runReplayExport = async function ({
       const fullContentH = fullRows ? (fullRows.bottom - fullRows.top) / fullImgScale : 0;
       // Fits on screen: show it centered right away instead of where the overview started
       const fullCentered = Boolean(fullRows) && fullContentH + 2 * fullMargin <= height - fH;
+      // Other modes: the capture can be a bit taller than the screen even when everything on it fits (empty
+      // space below the stats), which made the results start low and drift up. When the content fits, it
+      // doesn't scroll: solo results (40L / Blitz...) sit centered above the footer from the first frame,
+      // multiplayer results stay where TETR.IO puts them.
+      let resultFits = false;
+      let soloShiftY = null;
+      if (!isZenithTabs && nativeResultImg) {
+        const natS = nativeResultImg.width / width;
+        const footDst = resultFooterH > 0 && resultFooterH < height ? resultFooterH : 0;
+        const bodySrcH = Math.max(1, Math.round(nativeResultImg.height - footDst * natS));
+        const rows = contentRows(nativeResultImg, bodySrcH);
+        const viewH = height - footDst;
+        if (rows) {
+          const top = rows.top / natS;
+          const bottom = rows.bottom / natS;
+          resultFits = bottom - top <= viewH;
+          if (resultFits && singleplayer && !isZenith) soloShiftY = Math.round((viewH - (bottom - top)) / 2 - top);
+          else if (resultFits && bottom > viewH) resultFits = false; // fits, but only if moved: keep the scroll
+        }
+      }
       const maxScrollY = isZenithTabs
         ? (fullCentered ? 0 : Math.max(0, Math.round(fullResultImg.height / fullImgScale) - (height - fH)))
-        : (nativeResultImg ? Math.max(0, Math.round(nativeResultImg.height / (nativeResultImg.width / width)) - height) : 0);
+        : (nativeResultImg && !resultFits ? Math.max(0, Math.round(nativeResultImg.height / (nativeResultImg.width / width)) - height) : 0);
       const overviewDur = 2.5;
       const fullPreScrollDur = isZenithTabs ? 0.35 : 0;
       const scrollDur = isZenithTabs && !fullCentered ? Math.max(4.0, Math.min(12.0, maxScrollY / 75)) : 0;
@@ -2106,6 +2126,21 @@ window.__runReplayExport = async function ({
           } else {
             const srcViewH = Math.round(viewH * fullImgScale);
             ctx.drawImage(fullResultImg, 0, srcScrollY, fullResultImg.width, srcViewH, 0, 0, width, viewH);
+          }
+        } else if (nativeResultImg && soloShiftY !== null) {
+          // solo results that fit: centered above the footer, no scrolling
+          const natScale = nativeResultImg.width / width;
+          const footerH = resultFooterH > 0 && resultFooterH < height ? resultFooterH : 0;
+          const srcFH = Math.round(footerH * natScale);
+          const bodySrcH = Math.max(1, nativeResultImg.height - srcFH);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, width, height - footerH);
+          ctx.clip();
+          ctx.drawImage(nativeResultImg, 0, 0, nativeResultImg.width, bodySrcH, 0, soloShiftY, width, Math.round(bodySrcH / natScale));
+          ctx.restore();
+          if (footerH > 0) {
+            ctx.drawImage(nativeResultImg, 0, nativeResultImg.height - srcFH, nativeResultImg.width, srcFH, 0, height - footerH, width, footerH);
           }
         } else if (nativeResultImg) {
           const natScale = nativeResultImg.width / width;
