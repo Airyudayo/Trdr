@@ -333,3 +333,8 @@ input[type="range"] { width: 100%; }
 .settings-group { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border); }
 .settings-group:first-of-type { margin-top: 4px; border-top: 0; padding-top: 0; }
 .settings-group h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+/* Win By (left) and Match Name (right) on one row, each with its label above its box */
+.field.win-by-field { flex-direction: row; align-items: flex-end; gap: 16px; }
+.win-by-field .win-by, .win-by-field .match-name { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.win-by-field .match-name { flex: 1; }
+.win-by-field .match-name input { width: 100%; text-align: left; }

@@ -281,6 +281,11 @@ window.__runReplayExport = async function ({
       } catch {}
     }
   }
+  // Match Name (Versus replays): replaces VERSUS in the match title (scorebar, Round Score Screen, winner screen)
+  const matchName = String(native.settings?.video?.matchname || '').trim().slice(0, 32).toUpperCase();
+  if (matchName && scoreboard && !singleplayer && /^VERSUS\b/.test(String(scoreboard.title || ''))) {
+    scoreboard.title = String(scoreboard.title).replace(/^VERSUS/, matchName);
+  }
   // Big B2B Counter (Season 1 replays): read by the patched B2B counter when a board is created
   try { window.__trdrBigB2B = native.settings?.video?.bigb2b === true; } catch {}
   // Pro Mode (40L / Blitz): TETR.IO reads it from its own 40L / Blitz game options when it opens a replay
@@ -497,6 +502,30 @@ window.__runReplayExport = async function ({
   const font = dataReplayEl ? getComputedStyle(dataReplayEl).fontFamily : 'sans-serif';
 
   const REF_FONT = `HUN, ${font}`;
+  // Match title that doesn't fit its box (a long Match Name): split into lines at spaces (or inside a word
+  // that is too long by itself), using the context's current font
+  const wrapTitle = (c, text, maxW) => {
+    const words = String(text).split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const next = line ? `${line} ${word}` : word;
+      if (!line || c.measureText(next).width <= maxW) {
+        line = next;
+      } else {
+        lines.push(line);
+        line = word;
+      }
+      while (c.measureText(line).width > maxW && line.length > 1) {
+        let k = line.length - 1;
+        while (k > 1 && c.measureText(line.slice(0, k)).width > maxW) k--;
+        lines.push(line.slice(0, k));
+        line = line.slice(k);
+      }
+    }
+    if (line) lines.push(line);
+    return lines.length ? lines : [''];
+  };
   const refRoundRect = (x, y, w, h, r, fill) => {
     ctx.fillStyle = fill;
     ctx.beginPath();
@@ -510,7 +539,6 @@ window.__runReplayExport = async function ({
     const cx = width / 2;
     const top = 16 * hk + offsetY; // #referee top: 1em
     const radius = 4 * hk;
-    const titleH = 22 * k;
     const rowGap = 0; // title and score row form one block
     const rowH = 40 * k;
     const plateW = 176 * k; // fixed 11em
@@ -525,12 +553,21 @@ window.__runReplayExport = async function ({
     ctx.globalAlpha = alpha;
     ctx.textBaseline = 'middle';
 
-    // Title bar
+    // Title bar: a title too wide for the strip (a long Match Name) is squeezed sideways to fit
+    const titleH = 22 * k;
     refRoundRect(left, top, fullW, titleH, [radius, radius, 0, 0], 'rgba(0, 0, 0, 0.6)');
     ctx.font = `normal ${16 * k}px ${REF_FONT}`;
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.fillText(scoreboard.title, cx, top + titleH / 2 + 1 * hk);
+    {
+      const maxTitleW = fullW - 12 * k;
+      const tw = ctx.measureText(scoreboard.title).width;
+      ctx.save();
+      ctx.translate(cx, top + titleH / 2 + 1 * hk);
+      if (tw > maxTitleW) ctx.scale(maxTitleW / tw, 1);
+      ctx.fillText(scoreboard.title, 0, 0);
+      ctx.restore();
+    }
 
     const y = top + titleH + rowGap;
     const fScore = `900 ${32 * k}px ${REF_FONT}`;
@@ -813,8 +850,9 @@ window.__runReplayExport = async function ({
     const title = String(scoreboard?.title || 'VERSUS');
     const hfs = 2 * vw;
     L.font = `900 ${hfs}px ${REF_FONT}`;
-    const bw = L.measureText(title).width + 4 * vw;
-    const bh = hfs * 1.15 + 0.8 * vw;
+    const hLines = wrapTitle(L, title, W * 0.8);
+    const bw = Math.max(...hLines.map((ln) => L.measureText(ln).width)) + 4 * vw;
+    const bh = hfs * 1.15 * hLines.length + 0.8 * vw;
     const hx = W / 2 - bw / 2;
     const hy = -hdr * bh;
     L.fillStyle = '#000000';
@@ -828,7 +866,7 @@ window.__runReplayExport = async function ({
     L.fillStyle = '#aaaaaa';
     L.textAlign = 'center';
     L.textBaseline = 'alphabetic';
-    L.fillText(title, W / 2, hy + 0.6 * vw + hfs * 0.9);
+    hLines.forEach((ln, li) => L.fillText(ln, W / 2, hy + 0.6 * vw + hfs * 0.9 + li * hfs * 1.15));
     ctx.save();
     ctx.globalAlpha = op;
     ctx.drawImage(ssLayer, 0, 0);
@@ -1727,7 +1765,9 @@ window.__runReplayExport = async function ({
           ctx.shadowColor = '#ffffff';
           ctx.shadowBlur = 8;
           ctx.fillStyle = '#ffffff';
-          ctx.fillText(scoreboard.title, (92 + sub.tx) * vw, 50 * vh + 5 * vw);
+          wrapTitle(ctx, scoreboard.title, 84 * vw).forEach((ln, li) =>
+            ctx.fillText(ln, (92 + sub.tx) * vw, 50 * vh + 5 * vw + li * 2.9 * vw)
+          );
           ctx.restore();
         }
 
@@ -1884,6 +1924,15 @@ window.__runReplayExport = async function ({
           return stitched;
         };
 
+        // Match Name: TETR.IO's own result screen says VERSUS too
+        if (matchName && !singleplayer) {
+          try {
+            const walker = document.createTreeWalker(resEl, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              if (/\bVERSUS\b/i.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace(/\bVERSUS\b/gi, matchName);
+            }
+          } catch {}
+        }
         const captured = await captureRes(resEl, { roundCount });
         resultRoundsTop = typeof captured === 'object' && captured ? Number(captured.roundsTop) || 0 : 0;
         resultFooterH = typeof captured === 'object' && captured ? Number(captured.footerH) || 0 : 0;

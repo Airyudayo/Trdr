@@ -187,9 +187,16 @@
             </div>
 
             <div id="winByField" class="field win-by-field hidden">
-              <label for="winByInput">Win By</label>
-              <input id="winByInput" type="number" min="1" max="1" step="1" value="1" disabled
-                title="Leave at 1 unless you know the match's win-by setting. Replays don't store it." />
+              <div class="win-by">
+                <label for="winByInput">Win By</label>
+                <input id="winByInput" type="number" min="1" max="1" step="1" value="1" disabled
+                  title="Leave at 1 unless you know the match's win-by setting. Replays don't store it." />
+              </div>
+              <div class="match-name">
+                <label for="matchNameInput">Match Name</label>
+                <input id="matchNameInput" type="text" maxlength="32" placeholder="VERSUS" spellcheck="false"
+                  title="Replaces VERSUS on the scorebar, score screen, winner and result screens (e.g. a tournament round)" />
+              </div>
             </div>
           </section>
         </div>

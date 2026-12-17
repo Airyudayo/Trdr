@@ -362,6 +362,7 @@ const headerCheck = document.getElementById('headerCheck');
 const splitRoundsCheck = document.getElementById('splitRoundsCheck');
 const splitRoundsLabel = document.getElementById('splitRoundsLabel');
 const winByField = document.getElementById('winByField');
+const matchNameInput = document.getElementById('matchNameInput');
 
 // Live Render Monitor Elements
 const encoderBadge = document.getElementById('encoderBadge');
@@ -1673,6 +1674,8 @@ function buildJobOptions() {
     // Background Music: default / calm / battle (bgmtrack = TETR.IO song id) / custom (custombgm file)
     bgmmode: bgmModeSelect.value,
     bgmtrack: bgmTrackSelect.value || '',
+    // Match Name (Versus replays): replaces VERSUS wherever the match is named; empty = VERSUS
+    matchname: winByField && !winByField.classList.contains('hidden') ? matchNameInput.value.trim().slice(0, 32) : '',
   };
   return {
     replayPath: selectedReplayPath,
