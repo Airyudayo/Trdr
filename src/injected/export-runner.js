@@ -27,7 +27,8 @@ window.__runReplayExport = async function ({
   roundScreen = false, // TETR.IO's big score screen between rounds
   clip = null, // { startSec, durSec }: only encode this part of the round (Engine preview)
 }) {
-  window.__disableReplayCountdown = Boolean(isZenith);
+  // solo replays (40L, Blitz...): the Countdown toggle alone decides: on = 3-2-1 before GO!, off = GO! only
+  window.__disableReplayCountdown = Boolean(isZenith) || (Boolean(singleplayer) && !countdown);
   // Round Score Screen: the replay waits until the score screen is over (1.5 s + about 5 s after the KO) before
   // the next round, so the KO / winner-board animation plays out underneath it like in a live match
   window.__trdrNextRoundDelay = roundScreen && !clip ? 6433 : 0;
@@ -282,6 +283,16 @@ window.__runReplayExport = async function ({
   }
   // Big B2B Counter (Season 1 replays): read by the patched B2B counter when a board is created
   try { window.__trdrBigB2B = native.settings?.video?.bigb2b === true; } catch {}
+  // Pro Mode (40L / Blitz): TETR.IO reads it from its own 40L / Blitz game options when it opens a replay
+  try {
+    const pro = native.settings?.video?.pro === true;
+    window.__trdrPro = pro;
+    if (native.settings) {
+      native.settings.gameoptions = native.settings.gameoptions || {};
+      native.settings.gameoptions.pro_40l = pro;
+      native.settings.gameoptions.pro_blitz = pro;
+    }
+  } catch {}
 
   // Background Music (Customize > Audio): default (TETR.IO's replay music), calm / battle (one of
   // TETR.IO's own songs, played by TETR.IO with its loop points and loudness) or custom (a file, mixed in
@@ -289,10 +300,11 @@ window.__runReplayExport = async function ({
   const bgmMode = (() => {
     if (isZenith) return 'default';
     const m = String(native.settings?.video?.bgmmode || '').toLowerCase();
-    if (['default', 'calm', 'battle', 'custom'].includes(m)) return m;
+    if (['default', 'calm', 'battle', 'blitz', 'custom'].includes(m)) return m;
     return String(native.settings?.video?.custombgm || '').trim() ? 'custom' : 'default'; // older settings
   })();
-  const bgmTrack = bgmMode === 'calm' || bgmMode === 'battle' ? String(native.settings?.video?.bgmtrack || '').trim() : '';
+  // blitz: TETR.IO's Blitz music (hyper velocity, 2 minutes, doesn't loop)
+  const bgmTrack = bgmMode === 'blitz' ? 'hyper-velocity' : bgmMode === 'calm' || bgmMode === 'battle' ? String(native.settings?.video?.bgmtrack || '').trim() : '';
   window.__trdrBgmAfterGame = false; // set at the last KO: from then on the winner / result music plays as usual
   if (bgmTrack && native.audio && !native.audio.__trdrBgmWrapped) {
     native.audio.__trdrBgmWrapped = true;
@@ -306,6 +318,7 @@ window.__runReplayExport = async function ({
     }
   }
   window.__trdrBgmTrack = bgmTrack || null;
+  window.__trdrLoopTrack = bgmMode === 'blitz' ? 'hyper-velocity' : null; // plays again from the start after 2 minutes
 
   // Stereo Width lives in TETR.IO's volume settings; it arrives with the video settings
   try {
@@ -999,7 +1012,11 @@ window.__runReplayExport = async function ({
     const autoAdvanced = !singleplayer && window.__trdrAutoNextInto === roundNum;
     window.__trdrAutoNextInto = null;
     if (!autoAdvanced) {
-      window.__enableReplayCountdown = isZenith ? false : (Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0));
+      window.__enableReplayCountdown = isZenith
+        ? false
+        : singleplayer
+          ? Boolean(countdown) // Opening Countdown (Settings) is for multiplayer only
+          : Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0);
     }
 
     if (autoAdvanced) {

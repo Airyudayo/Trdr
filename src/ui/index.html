@@ -377,6 +377,7 @@
                   <option value="default" selected>Default</option>
                   <option value="calm">Calm</option>
                   <option value="battle">Battle</option>
+                  <option value="blitz">Blitz (HYPER VELOCITY — KAMOKING)</option>
                   <option value="custom">Custom</option>
                 </select>
               </div>
@@ -447,9 +448,9 @@
               <input id="colorShadowCheck" type="checkbox" />
               <span>Colored Ghost Piece</span>
             </label>
-            <label class="check">
-              <input id="kosCheck" type="checkbox" checked />
-              <span>KO Effects</span>
+            <label id="proLabel" class="check" title="40L and Blitz replays only">
+              <input id="proCheck" type="checkbox" disabled />
+              <span>Pro Mode</span>
             </label>
             <label class="check">
               <input id="fireCheck" type="checkbox" checked />
@@ -581,60 +582,69 @@
         <button id="closeSettingsBtn" class="icon-btn" aria-label="Close">✕</button>
       </div>
 
-      <div class="field">
-        <label for="themeSelect">Appearance Theme</label>
-        <select id="themeSelect">
-          <option value="dark" selected>Dark</option>
-          <option value="light">Light</option>
-        </select>
-      </div>
-
-      <div class="field">
-        <label class="check">
-          <input id="disableBlurCheck" type="checkbox" />
-          <span>Disable Blur Effects</span>
-        </label>
-      </div>
-
-      <div class="field">
-        <label class="check">
-          <input id="firstRoundCountdownCheck" type="checkbox" checked />
-          <span>Opening Countdown (First Round)</span>
-        </label>
-      </div>
-
-      <div class="field">
-        <label>TETR.IO Client Engine Cache</label>
-        <div class="input-row">
-          <input id="cachePathInput" type="text" readonly />
-          <button id="setupBtn" class="btn btn-primary">Setup / Update</button>
+      <section class="settings-group">
+        <h3>Appearance</h3>
+        <div class="field">
+          <label for="themeSelect">Theme</label>
+          <select id="themeSelect">
+            <option value="dark" selected>Dark</option>
+            <option value="light">Light</option>
+          </select>
         </div>
-      </div>
-
-      <div class="field">
-        <label for="appearanceInput">Custom Skin / Config (.ttc or .tpse, optional)</label>
-        <div class="input-row">
-          <input id="appearanceInput" type="text" placeholder="Default TETR.IO appearance" />
-          <button id="pickAppearanceBtn" class="btn btn-secondary">Browse</button>
-          <button id="clearAppearanceBtn" class="btn btn-secondary">Clear</button>
+        <div class="field">
+          <label class="check">
+            <input id="disableBlurCheck" type="checkbox" />
+            <span>Disable Blur Effects</span>
+          </label>
         </div>
-      </div>
+      </section>
 
-      <div class="field">
-        <label>Trdr Updates (GitHub Releases)</label>
-        <label class="check">
-          <input id="autoCheckUpdateCheck" type="checkbox" checked />
-          <span>Automatic check for updates</span>
-        </label>
-        <label class="check" style="margin-top: 6px;">
-          <input id="showUpToDateToastCheck" type="checkbox" checked />
-          <span>Show "Up to date" notification</span>
-        </label>
-        <div class="input-row" style="margin-top: 8px;">
-          <span id="updateCheckStatus" class="muted" style="flex: 1; font-size: 12px;">Not checked yet</span>
-          <button id="checkUpdateBtn" type="button" class="btn btn-secondary btn-sm">Check Now</button>
+      <section class="settings-group">
+        <h3>Rendering</h3>
+        <div class="field">
+          <label class="check">
+            <input id="firstRoundCountdownCheck" type="checkbox" checked />
+            <span>Opening Countdown (First round in Multiplayer)</span>
+          </label>
         </div>
-      </div>
+        <div class="field">
+          <label for="renderDoneSelect">When a Render Finishes</label>
+          <select id="renderDoneSelect">
+            <option value="sound" selected>Play a sound</option>
+            <option value="folder">Open the output folder</option>
+            <option value="none">Do nothing</option>
+          </select>
+        </div>
+      </section>
+
+      <section class="settings-group">
+        <h3>TETR.IO Client</h3>
+        <div class="field">
+          <label for="cachePathInput">Client Cache Folder</label>
+          <div class="input-row">
+            <input id="cachePathInput" type="text" readonly />
+            <button id="setupBtn" class="btn btn-primary">Setup / Update</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-group">
+        <h3>Trdr Updates</h3>
+        <div class="field">
+          <label class="check">
+            <input id="autoCheckUpdateCheck" type="checkbox" checked />
+            <span>Check for updates automatically</span>
+          </label>
+          <label class="check" style="margin-top: 6px;">
+            <input id="showUpToDateToastCheck" type="checkbox" checked />
+            <span>Show "Up to date" notification</span>
+          </label>
+          <div class="input-row" style="margin-top: 8px;">
+            <span id="updateCheckStatus" class="muted" style="flex: 1; font-size: 12px;">Not checked yet</span>
+            <button id="checkUpdateBtn" type="button" class="btn btn-secondary btn-sm">Check for Updates</button>
+          </div>
+        </div>
+      </section>
 
       <div class="actions">
         <button id="doneSettingsBtn" class="btn btn-accent">Done</button>

@@ -341,6 +341,31 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     source = source.slice(0, m.index) + inject + source.slice(m.index);
   }
 
+  // 18. Pro Mode in replays: TETR.IO hides the big objective number behind the board when watching a
+  // replay; show it when Trdr's Pro Mode is on
+  {
+    const find = '!this.parent.S.setoptions.pro&&!this.parent.S.setoptions.zenith||this.parent.S.setoptions.display_replay||(';
+    if (source.split(find).length === 2) {
+      source = source.replace(find, '!this.parent.S.setoptions.pro&&!this.parent.S.setoptions.zenith||this.parent.S.setoptions.display_replay&&!window.__trdrPro||(');
+    } else {
+      console.warn('[client-patcher] pro_backer: pattern not found');
+    }
+  }
+
+  // 19. Background Music "Blitz": hyper velocity doesn't loop in TETR.IO (Blitz is 2 minutes); the runner
+  // names it in window.__trdrLoopTrack so it starts over from the beginning in longer replays
+  {
+    const find = 'i.loop=wa[t].loop,i.loopStart=wa[t].loopStart,i.loopEnd=wa[t].loopEnd,';
+    if (source.split(find).length === 2) {
+      source = source.replace(
+        find,
+        'i.loop=wa[t].loop||window.__trdrLoopTrack===t,i.loopStart=window.__trdrLoopTrack===t?0:wa[t].loopStart,i.loopEnd=window.__trdrLoopTrack===t?0:wa[t].loopEnd,'
+      );
+    } else {
+      console.warn('[client-patcher] bgm_loop_track: pattern not found');
+    }
+  }
+
   return source;
 }
 

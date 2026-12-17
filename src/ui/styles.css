@@ -329,3 +329,7 @@ input[type="range"] { width: 100%; }
 .tp-opt { margin-top: 8px; }
 /* Song list next to I'm Feeling Lucky: the list takes the room */
 #bgmTrackField .input-row select { flex: 1; min-width: 0; }
+/* Settings: grouped sections with a small heading */
+.settings-group { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border); }
+.settings-group:first-of-type { margin-top: 4px; border-top: 0; padding-top: 0; }
+.settings-group h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
