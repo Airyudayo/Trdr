@@ -15,6 +15,8 @@ use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::{UserAttentionType, WindowBuilder};
+#[cfg(windows)]
+use tao::platform::windows::IconExtWindows;
 use worker::{RenderJob, WorkerEvent};
 use wry::http::Response;
 use wry::{DragDropEvent, WebViewBuilder};
@@ -603,14 +605,17 @@ fn handle_ipc_request(
         }
         "stopRender" => {
             cancel_flag.store(true, Ordering::SeqCst);
-            let mut stopped = false;
-            if let Ok(mut guard) = active_child.lock() {
-                if let Some(child) = guard.as_mut() {
-                    worker::kill_child_tree(child);
-                    stopped = true;
+            // ending the engine's process tree can take a few seconds on Windows: do it off the UI thread
+            // so the window doesn't freeze
+            let child_ref = active_child.clone();
+            std::thread::spawn(move || {
+                if let Ok(mut guard) = child_ref.lock() {
+                    if let Some(child) = guard.as_mut() {
+                        worker::kill_child_tree(child);
+                    }
                 }
-            }
-            send_resolve(&proxy, id, true, Value::Bool(stopped));
+            });
+            send_resolve(&proxy, id, true, Value::Bool(true));
         }
         "openFolder" => {
             if let Some(fp) = args.get("filePath").and_then(|s| s.as_str()) {
@@ -727,6 +732,7 @@ fn main() -> wry::Result<()> {
 
     let window = WindowBuilder::new()
         .with_title("Trdr — TETR.IO Renderer")
+        .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
         .with_decorations(false)
         .with_inner_size(LogicalSize::new(920.0, 760.0))
         .with_min_inner_size(LogicalSize::new(760.0, 620.0))

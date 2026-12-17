@@ -379,7 +379,10 @@ fn run_cli_process<F>(
                         }
                         "done" => {
                             saw_terminal_event = true;
-                            emit(WorkerEvent::Done(v));
+                            // stopped while it was finishing: report it as stopped, not done
+                            if !cancel_flag.load(Ordering::SeqCst) {
+                                emit(WorkerEvent::Done(v));
+                            }
                         }
                         "error" => {
                             saw_terminal_event = true;
