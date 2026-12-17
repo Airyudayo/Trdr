@@ -1156,6 +1156,7 @@ const welcomeDoneBtn = document.getElementById('welcomeDoneBtn');
 function closeWelcome() {
   localStorage.setItem('welcomeSeen', '1');
   welcomeModal?.classList.remove('open');
+  document.body.classList.remove('welcome-open');
   welcomeModal?.setAttribute('aria-hidden', 'true');
 }
 document.getElementById('welcomePickDirBtn')?.addEventListener('click', async () => {
@@ -1164,12 +1165,53 @@ document.getElementById('welcomePickDirBtn')?.addEventListener('click', async ()
     if (welcomeDoneBtn) welcomeDoneBtn.disabled = false;
   }
 });
+// Engine setup from the welcome screen (same as Settings > Setup / Update)
+const welcomeEngineStatus = document.getElementById('welcomeEngineStatus');
+const welcomeSetupBtn = document.getElementById('welcomeSetupBtn');
+function setWelcomeEngine(text, ok) {
+  if (!welcomeEngineStatus) return;
+  welcomeEngineStatus.textContent = text;
+  welcomeEngineStatus.className = `badge ${ok ? 'badge-ok' : 'badge-warn'}`;
+}
+async function refreshWelcomeEngine() {
+  try {
+    const st = await window.api.getClientStatus();
+    setWelcomeEngine(st.ready ? 'Engine Ready' : 'Setup Needed', st.ready);
+    if (welcomeSetupBtn) welcomeSetupBtn.disabled = Boolean(st.ready) || busy;
+  } catch {
+    setWelcomeEngine('Setup Needed', false);
+  }
+}
+welcomeSetupBtn?.addEventListener('click', async () => {
+  if (busy) return;
+  busy = true;
+  updateButtons();
+  welcomeSetupBtn.disabled = true;
+  setWelcomeEngine('Setting up...', false);
+  try {
+    await window.api.setupClient(selectedReplayPath);
+    await refreshClientStatus();
+    statusText.textContent = 'TETR.IO engine cached successfully.';
+  } catch (err) {
+    statusText.textContent = `Setup failed: ${err.message}`;
+    setWelcomeEngine('Setup Failed', false);
+    welcomeEngineStatus.title = err.message;
+    welcomeSetupBtn.disabled = false;
+    return;
+  } finally {
+    busy = false;
+    updateButtons();
+  }
+  await refreshWelcomeEngine();
+});
 document.getElementById('welcomeSkipBtn')?.addEventListener('click', closeWelcome);
 welcomeDoneBtn?.addEventListener('click', closeWelcome);
 if (welcomeModal && !localStorage.getItem('welcomeSeen')) {
   if (welcomeOutputDir) welcomeOutputDir.value = getOutputDir();
   if (welcomeDoneBtn) welcomeDoneBtn.disabled = !getOutputDir();
+  refreshWelcomeEngine();
   welcomeModal.classList.add('open');
+  document.body.classList.add('welcome-open');
   welcomeModal.setAttribute('aria-hidden', 'false');
 }
 
