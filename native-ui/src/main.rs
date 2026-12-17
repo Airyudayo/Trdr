@@ -726,13 +726,26 @@ fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
         .unwrap()
 }
 
+// Window icon. Windows: the trdr.ico resource embedded by build.rs.
+// Other platforms: raw 128x128 RGBA pixels of the logo (native-ui/trdr-icon.rgba).
+#[cfg(windows)]
+fn app_icon() -> Option<tao::window::Icon> {
+    tao::window::Icon::from_resource(1, None).ok()
+}
+
+#[cfg(not(windows))]
+fn app_icon() -> Option<tao::window::Icon> {
+    const ICON_RGBA: &[u8] = include_bytes!("../trdr-icon.rgba");
+    tao::window::Icon::from_rgba(ICON_RGBA.to_vec(), 128, 128).ok()
+}
+
 fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
         .with_title("Trdr — TETR.IO Renderer")
-        .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
+        .with_window_icon(app_icon())
         .with_decorations(false)
         .with_inner_size(LogicalSize::new(920.0, 760.0))
         .with_min_inner_size(LogicalSize::new(760.0, 620.0))
