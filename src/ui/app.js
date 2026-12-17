@@ -2642,6 +2642,8 @@ async function runRender(options, { notify = true } = {}) {
     return stopped ? 'stopped' : 'failed';
   } finally {
     renderEta = null;
+    // Drop the ETA suffix (" · finishing…" etc.) once the render has ended.
+    pctText.textContent = pctText.textContent.replace(/ · .*$/, '');
     busy = false;
     updateButtons();
   }
