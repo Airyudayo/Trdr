@@ -21,7 +21,7 @@ body { margin: 0; font: 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sa
 .app { display: grid; grid-template-columns: 208px minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); height: 100vh; }
 .topbar { grid-column: 1; grid-row: 1 / -1; display: flex; flex-direction: column; gap: 16px; padding: 16px 8px; }
 .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px; }
-.logo-dot { flex: none; width: 16px; height: 16px; border-radius: 4px; background: linear-gradient(135deg, #ff8a00, #ff3d71); }
+.logo { flex: none; width: 16px; height: 18px; display: block; }
 h1 { margin: 0; font-size: 13px; font-weight: 600; }
 .subtitle { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
 .nav-tabs { position: relative; display: flex; flex-direction: column; gap: 4px; }
@@ -319,3 +319,58 @@ input[type="range"] { width: 100%; }
 /* Customize tab toggles: two per row */
 .checks.checks-grid { display: grid; grid-template-columns: 1fr 1fr; column-gap: 24px; }
 .card-subhead { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+
+/* Background Music: room between the music choice and the song / file box below it */
+#bgmGroup .field + .field { margin-top: 12px; }
+
+/* TETR.IO+ Enable: a toggle switch in the card header, without the option-row border */
+.tp-enable .check { min-height: 0; border-top: 0; gap: 10px; }
+/* TETR.IO+ skin / SFX options: room above each tick box, away from the path box before it */
+.tp-opt { margin-top: 8px; }
+/* Song list next to I'm Feeling Lucky: the list takes the room */
+#bgmTrackField .input-row select { flex: 1; min-width: 0; }
+/* Settings: grouped sections with a small heading */
+.settings-group { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border); }
+.settings-group:first-of-type { margin-top: 4px; border-top: 0; padding-top: 0; }
+.settings-group h3 { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+/* Win By (left) and Match Name (right) on one row, each with its label above its box */
+.field.win-by-field { flex-direction: row; align-items: flex-end; gap: 16px; }
+.win-by-field .win-by, .win-by-field .match-name { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.win-by-field .match-name { flex: 1; }
+.win-by-field .match-name input { width: 100%; text-align: left; }
+/* Render Queue (Render tab, under the render buttons) */
+.queue-panel { display: flex; flex-direction: column; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); }
+.queue-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.queue-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.queue-head-actions { display: flex; gap: 8px; }
+.queue-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow-y: auto; }
+.queue-item { display: flex; flex-direction: column; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 4px; }
+.queue-row { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.queue-item.is-rendering .queue-row { cursor: default; }
+.queue-item.is-editing { border-color: var(--accent); }
+.queue-info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.queue-info strong { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-info span { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.queue-status { flex: none; font-size: 12px; color: var(--muted); }
+.queue-item.is-rendering .queue-status { color: var(--accent); }
+.queue-item.is-done .queue-status { color: #6ccb5f; }
+.queue-item.is-failed .queue-status { color: var(--danger); }
+.queue-btn { flex: none; width: 24px; min-height: 24px; height: 24px; border: 0; background: transparent; color: var(--muted); font-size: 11px; }
+.queue-btn:disabled { opacity: .3; cursor: default; }
+/* Render Queue: Clear as a small text link */
+.link-btn { border: 0; background: transparent; padding: 0; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.link-btn:hover:not(:disabled) { color: var(--text); text-decoration: underline; }
+.link-btn:disabled { opacity: .4; cursor: not-allowed; }
+.queue-editor { display: flex; flex-direction: column; gap: 8px; padding: 8px 2px 2px; border-top: 1px solid var(--border); cursor: default; }
+.queue-edit-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+.queue-edit-row input[type="number"] { width: 72px; padding: 4px 8px; text-align: center; }
+.queue-edit-check input { justify-self: start; }
+.queue-handle { flex: none; width: 18px; text-align: center; color: var(--muted); cursor: grab; user-select: none; touch-action: none; font-size: 14px; }
+.queue-handle:hover { color: var(--text); }
+.queue-item.is-dragging { opacity: .5; }
+.queue-item.drop-before { box-shadow: 0 -2px 0 0 var(--accent); }
+.queue-item.drop-after { box-shadow: 0 2px 0 0 var(--accent); }
+body:has(.queue-item.is-dragging) { cursor: grabbing; }
+.btn.is-armed { border-color: var(--accent); color: var(--accent); }
+.queue-handle.is-locked { opacity: .3; cursor: not-allowed; }
+.queue-panel.is-locked .queue-row { cursor: default; }

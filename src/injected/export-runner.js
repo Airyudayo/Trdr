@@ -27,10 +27,11 @@ window.__runReplayExport = async function ({
   roundScreen = false, // TETR.IO's big score screen between rounds
   clip = null, // { startSec, durSec }: only encode this part of the round (Engine preview)
 }) {
-  window.__disableReplayCountdown = Boolean(isZenith);
-  // Round Score Screen: the replay waits until the score screen is over (1.75 s + 5 s after the KO) before
+  // solo replays (40L, Blitz...): the Countdown toggle alone decides: on = 3-2-1 before GO!, off = GO! only
+  window.__disableReplayCountdown = Boolean(isZenith) || (Boolean(singleplayer) && !countdown);
+  // Round Score Screen: the replay waits until the score screen is over (1.5 s + about 5 s after the KO) before
   // the next round, so the KO / winner-board animation plays out underneath it like in a live match
-  window.__trdrNextRoundDelay = roundScreen && !clip ? 6800 : 0;
+  window.__trdrNextRoundDelay = roundScreen && !clip ? 6433 : 0;
   // sounds left out of the render (by name); 'boardappear' after a Round Score Screen
   window.__trdrMuteSfx = new Set();
   window.__trdrMuteWindow = null;
@@ -280,8 +281,49 @@ window.__runReplayExport = async function ({
       } catch {}
     }
   }
+  // Match Name (Versus replays): replaces VERSUS in the match title (scorebar, Round Score Screen, winner screen)
+  const matchName = String(native.settings?.video?.matchname || '').trim().slice(0, 32).toUpperCase();
+  if (matchName && scoreboard && !singleplayer && /^VERSUS\b/.test(String(scoreboard.title || ''))) {
+    scoreboard.title = String(scoreboard.title).replace(/^VERSUS/, matchName);
+  }
   // Big B2B Counter (Season 1 replays): read by the patched B2B counter when a board is created
   try { window.__trdrBigB2B = native.settings?.video?.bigb2b === true; } catch {}
+  // Pro Mode (40L / Blitz): TETR.IO reads it from its own 40L / Blitz game options when it opens a replay
+  try {
+    const pro = native.settings?.video?.pro === true;
+    window.__trdrPro = pro;
+    if (native.settings) {
+      native.settings.gameoptions = native.settings.gameoptions || {};
+      native.settings.gameoptions.pro_40l = pro;
+      native.settings.gameoptions.pro_blitz = pro;
+    }
+  } catch {}
+
+  // Background Music (Customize > Audio): default (TETR.IO's replay music), calm / battle (one of
+  // TETR.IO's own songs, played by TETR.IO with its loop points and loudness) or custom (a file, mixed in
+  // at the end). Quick Play (Zenith) always keeps its own music.
+  const bgmMode = (() => {
+    if (isZenith) return 'default';
+    const m = String(native.settings?.video?.bgmmode || '').toLowerCase();
+    if (['default', 'calm', 'battle', 'blitz', 'custom'].includes(m)) return m;
+    return String(native.settings?.video?.custombgm || '').trim() ? 'custom' : 'default'; // older settings
+  })();
+  // blitz: TETR.IO's Blitz music (hyper velocity, 2 minutes, doesn't loop)
+  const bgmTrack = bgmMode === 'blitz' ? 'hyper-velocity' : bgmMode === 'calm' || bgmMode === 'battle' ? String(native.settings?.video?.bgmtrack || '').trim() : '';
+  window.__trdrBgmAfterGame = false; // set at the last KO: from then on the winner / result music plays as usual
+  if (bgmTrack && native.audio && !native.audio.__trdrBgmWrapped) {
+    native.audio.__trdrBgmWrapped = true;
+    for (const fn of ['BgmPlaySmoothly', 'BgmPlaySmoothlyWithRandom']) {
+      const orig = native.audio[fn];
+      if (typeof orig !== 'function') continue;
+      native.audio[fn] = function (track, ...rest) {
+        const t = window.__trdrBgmTrack && !window.__trdrBgmAfterGame && track ? window.__trdrBgmTrack : track;
+        return orig.call(this, t, ...rest);
+      };
+    }
+  }
+  window.__trdrBgmTrack = bgmTrack || null;
+  window.__trdrLoopTrack = bgmMode === 'blitz' ? 'hyper-velocity' : null; // plays again from the start after 2 minutes
 
   // Stereo Width lives in TETR.IO's volume settings; it arrives with the video settings
   try {
@@ -460,6 +502,30 @@ window.__runReplayExport = async function ({
   const font = dataReplayEl ? getComputedStyle(dataReplayEl).fontFamily : 'sans-serif';
 
   const REF_FONT = `HUN, ${font}`;
+  // Match title that doesn't fit its box (a long Match Name): split into lines at spaces (or inside a word
+  // that is too long by itself), using the context's current font
+  const wrapTitle = (c, text, maxW) => {
+    const words = String(text).split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = '';
+    for (const word of words) {
+      const next = line ? `${line} ${word}` : word;
+      if (!line || c.measureText(next).width <= maxW) {
+        line = next;
+      } else {
+        lines.push(line);
+        line = word;
+      }
+      while (c.measureText(line).width > maxW && line.length > 1) {
+        let k = line.length - 1;
+        while (k > 1 && c.measureText(line.slice(0, k)).width > maxW) k--;
+        lines.push(line.slice(0, k));
+        line = line.slice(k);
+      }
+    }
+    if (line) lines.push(line);
+    return lines.length ? lines : [''];
+  };
   const refRoundRect = (x, y, w, h, r, fill) => {
     ctx.fillStyle = fill;
     ctx.beginPath();
@@ -473,7 +539,6 @@ window.__runReplayExport = async function ({
     const cx = width / 2;
     const top = 16 * hk + offsetY; // #referee top: 1em
     const radius = 4 * hk;
-    const titleH = 22 * k;
     const rowGap = 0; // title and score row form one block
     const rowH = 40 * k;
     const plateW = 176 * k; // fixed 11em
@@ -488,12 +553,21 @@ window.__runReplayExport = async function ({
     ctx.globalAlpha = alpha;
     ctx.textBaseline = 'middle';
 
-    // Title bar
+    // Title bar: a title too wide for the strip (a long Match Name) is squeezed sideways to fit
+    const titleH = 22 * k;
     refRoundRect(left, top, fullW, titleH, [radius, radius, 0, 0], 'rgba(0, 0, 0, 0.6)');
     ctx.font = `normal ${16 * k}px ${REF_FONT}`;
     ctx.textAlign = 'center';
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.fillText(scoreboard.title, cx, top + titleH / 2 + 1 * hk);
+    {
+      const maxTitleW = fullW - 12 * k;
+      const tw = ctx.measureText(scoreboard.title).width;
+      ctx.save();
+      ctx.translate(cx, top + titleH / 2 + 1 * hk);
+      if (tw > maxTitleW) ctx.scale(maxTitleW / tw, 1);
+      ctx.fillText(scoreboard.title, 0, 0);
+      ctx.restore();
+    }
 
     const y = top + titleH + rowGap;
     const fScore = `900 ${32 * k}px ${REF_FONT}`;
@@ -663,6 +737,9 @@ window.__runReplayExport = async function ({
     L.fillText(banner.text, 0, fsz * 0.08);
     L.restore();
   };
+  // the halves start sliding out 3.95 s in (matched frame by frame against TETR.IO)
+  const SS_OUT = 3.95;
+  const SS_START = 1.5 + 2 / 60; // seconds after the KO
   const drawScoreslide = (t, before, after, side) => {
     const W = width;
     const H = height;
@@ -672,13 +749,13 @@ window.__runReplayExport = async function ({
     let op;
     let off;
     let hdr;
-    if (t < 4) {
+    if (t < SS_OUT) {
       const tin = t - 0.02;
       op = ssClamp(tin / 0.3);
       off = 50 * vw * (1 - ssEaseOut(ssClamp(tin / 0.25)));
       hdr = 1 - ssEaseOut(ssClamp(tin / 0.3));
     } else {
-      const u = t - 4;
+      const u = t - SS_OUT;
       op = 1 - ssClamp(u / 0.3);
       off = 50 * vw * ssEaseOut(ssClamp(u / 0.8));
       hdr = ssEaseOut(ssClamp(u / 0.3));
@@ -773,8 +850,9 @@ window.__runReplayExport = async function ({
     const title = String(scoreboard?.title || 'VERSUS');
     const hfs = 2 * vw;
     L.font = `900 ${hfs}px ${REF_FONT}`;
-    const bw = L.measureText(title).width + 4 * vw;
-    const bh = hfs * 1.15 + 0.8 * vw;
+    const hLines = wrapTitle(L, title, W * 0.8);
+    const bw = Math.max(...hLines.map((ln) => L.measureText(ln).width)) + 4 * vw;
+    const bh = hfs * 1.15 * hLines.length + 0.8 * vw;
     const hx = W / 2 - bw / 2;
     const hy = -hdr * bh;
     L.fillStyle = '#000000';
@@ -788,7 +866,7 @@ window.__runReplayExport = async function ({
     L.fillStyle = '#aaaaaa';
     L.textAlign = 'center';
     L.textBaseline = 'alphabetic';
-    L.fillText(title, W / 2, hy + 0.6 * vw + hfs * 0.9);
+    hLines.forEach((ln, li) => L.fillText(ln, W / 2, hy + 0.6 * vw + hfs * 0.9 + li * hfs * 1.15));
     ctx.save();
     ctx.globalAlpha = op;
     ctx.drawImage(ssLayer, 0, 0);
@@ -917,7 +995,7 @@ window.__runReplayExport = async function ({
     const after = scoreboard.perRound?.[roundNum] || before;
     const side = after.s1 > before.s1 ? 1 : after.s2 > before.s2 ? 2 : 0;
     const useSmoke = side !== 0 && native.settings?.video?.graphics === 'ultra' && Boolean(await loadSmokeTexture());
-    const cues = [[0, 'scoreslide_in'], [1.5, 'showscore'], [4, 'scoreslide_out']];
+    const cues = [[0, 'scoreslide_in'], [1.5, 'showscore'], [SS_OUT, 'scoreslide_out']];
     // TIEBREAKER / DEUCE also ring the all-clear sound, like TETR.IO
     if ((ssBannerFor(after)?.kind || 0) >= 3) cues.push([1.85, 'allclear']);
     return { before, after, side, cues, cuesDone: new Set(), smoke: useSmoke ? createSmoke(side === 2) : null, smokeSteps: 0, startI: 0 };
@@ -940,9 +1018,9 @@ window.__runReplayExport = async function ({
       // same fade & slide as the score screen's halves
       let mul = 1;
       let off = 0;
-      if (t >= 4) {
-        mul = 1 - ssClamp((t - 4) / 0.3);
-        off = 50 * (width / 100) * ssEaseOut(ssClamp((t - 4) / 0.8));
+      if (t >= SS_OUT) {
+        mul = 1 - ssClamp((t - SS_OUT) / 0.3);
+        off = 50 * (width / 100) * ssEaseOut(ssClamp((t - SS_OUT) / 0.8));
       }
       drawSmoke(rs.smoke, mul, rs.side === 1 ? -off : off);
     }
@@ -972,7 +1050,11 @@ window.__runReplayExport = async function ({
     const autoAdvanced = !singleplayer && window.__trdrAutoNextInto === roundNum;
     window.__trdrAutoNextInto = null;
     if (!autoAdvanced) {
-      window.__enableReplayCountdown = isZenith ? false : (Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0));
+      window.__enableReplayCountdown = isZenith
+        ? false
+        : singleplayer
+          ? Boolean(countdown) // Opening Countdown (Settings) is for multiplayer only
+          : Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0);
     }
 
     if (autoAdvanced) {
@@ -1205,8 +1287,11 @@ window.__runReplayExport = async function ({
       }
       if (koFrame < 0 && rtWasEnabled && rt?.classList.contains('disabled')) {
         koFrame = i;
-        // last round: the music fades out on the KO (0.5 s), TETR.IO's BGM and custom BGM alike
-        if (isFinalRound && !clip && (shouldShowWinnerScreen || shouldShowResultScreen)) {
+        if (isFinalRound) window.__trdrBgmAfterGame = true;
+        // last round: the music fades out on the KO (0.5 s), TETR.IO's BGM and custom BGM alike.
+        // Not Zenith: its music ends itself with the ending of the part that's playing (every floor,
+        // normal / reversed / expert), which TETR.IO starts when the run is over
+        if (isFinalRound && !clip && !isZenith && (shouldShowWinnerScreen || shouldShowResultScreen)) {
           try { (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.5); } catch {}
           customBgmEndFrame = encodedCount + Math.round(0.5 * fps);
         }
@@ -1282,20 +1367,20 @@ window.__runReplayExport = async function ({
         }
       }
 
-      // Round Score Screen: 1.75 s after the KO, drawn over the live game (the replay waits for it to finish)
+      // Round Score Screen: SS_START after the KO, drawn over the live game (the replay waits for it to finish)
       if (
         roundScreen && autoNext && !isFinalRound && !clip && !singleplayer && scoreboard &&
-        !roundScreenDone && koFrame >= 0 && (i - koFrame) / fps >= 1.75
+        !roundScreenDone && koFrame >= 0 && (i - koFrame) / fps >= SS_START
       ) {
         roundScreenDone = true;
         roundScoreRun = await startRoundScore(roundNum);
         roundScoreRun.startI = i;
         // the next round's boards come in without TETR.IO's board-appear whoosh
         window.__trdrMuteSfx.add('boardappear');
-        // and nothing but the countdown while the next round's boards come in (it starts 5.05 s from now)
+        // and nothing but the countdown while the next round's boards come in (it starts about 4.9 s from now)
         // after a score screen the boards settle for a moment before the countdown, like a live match
-        window.__trdrPrecountdown = 1000;
-        window.__trdrMuteWindow = [window.__timeline.seconds + 4.9, window.__timeline.seconds + 6.6];
+        window.__trdrPrecountdown = 1033;
+        window.__trdrMuteWindow = [window.__timeline.seconds + 4.75, window.__timeline.seconds + 6.6];
         skipRoundFlash = true;
       }
 
@@ -1357,7 +1442,7 @@ window.__runReplayExport = async function ({
             flashSide: scoreboard.final.winnerSide,
             flashElapsedSec: sinceKo - 1,
           });
-        } else if (roundScreen && autoNext && !isFinalRound && !clip && koFrame >= 0 && sinceKo >= 1.75) {
+        } else if (roundScreen && autoNext && !isFinalRound && !clip && koFrame >= 0 && sinceKo >= SS_START) {
           // Round Score Screen: the bar shows the new score as soon as the score screen appears (no flash)
           const nx = scoreboard.perRound?.[roundNum] || scores;
           drawMatchScoreboard({ s1: nx.s1, s2: nx.s2, flashSide: 0 });
@@ -1680,7 +1765,9 @@ window.__runReplayExport = async function ({
           ctx.shadowColor = '#ffffff';
           ctx.shadowBlur = 8;
           ctx.fillStyle = '#ffffff';
-          ctx.fillText(scoreboard.title, (92 + sub.tx) * vw, 50 * vh + 5 * vw);
+          wrapTitle(ctx, scoreboard.title, 84 * vw).forEach((ln, li) =>
+            ctx.fillText(ln, (92 + sub.tx) * vw, 50 * vh + 5 * vw + li * 2.9 * vw)
+          );
           ctx.restore();
         }
 
@@ -1734,7 +1821,6 @@ window.__runReplayExport = async function ({
         } catch { }
       }
       try {
-        native.audio?.SePlay?.('showscore');
         if (deferredResultBgm) {
           if (deferredResultBgmIsRandom) {
             native.audio?.BgmPlaySmoothlyWithRandom?.(deferredResultBgm);
@@ -1838,6 +1924,15 @@ window.__runReplayExport = async function ({
           return stitched;
         };
 
+        // Match Name: TETR.IO's own result screen says VERSUS too
+        if (matchName && !singleplayer) {
+          try {
+            const walker = document.createTreeWalker(resEl, NodeFilter.SHOW_TEXT);
+            for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+              if (/\bVERSUS\b/i.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace(/\bVERSUS\b/gi, matchName);
+            }
+          } catch {}
+        }
         const captured = await captureRes(resEl, { roundCount });
         resultRoundsTop = typeof captured === 'object' && captured ? Number(captured.roundsTop) || 0 : 0;
         resultFooterH = typeof captured === 'object' && captured ? Number(captured.footerH) || 0 : 0;
@@ -1876,15 +1971,15 @@ window.__runReplayExport = async function ({
       const fH = isZenithTabs ? Math.round(36 * scale) : (fullFooterH > 0 && fullFooterH < height ? fullFooterH : 0);
       const fullImgScale = isZenithTabs ? (fullResultImg.width / width) : 1;
       // Where the Full stats actually are in the capture (the page is transparent around them)
-      const contentRows = (img) => {
+      const contentRows = (img, srcH = img.height) => {
         try {
           const w = Math.max(1, Math.round(img.width / 4));
-          const h = Math.max(1, Math.round(img.height / 4));
+          const h = Math.max(1, Math.round(srcH / 4));
           const c = document.createElement('canvas');
           c.width = w;
           c.height = h;
           const cx2 = c.getContext('2d');
-          cx2.drawImage(img, 0, 0, w, h);
+          cx2.drawImage(img, 0, 0, img.width, srcH, 0, 0, w, h);
           const d = cx2.getImageData(0, 0, w, h).data;
           let top = -1;
           let bottom = -1;
@@ -1897,7 +1992,7 @@ window.__runReplayExport = async function ({
               }
             }
           }
-          return top < 0 ? null : { top: (top * img.height) / h, bottom: ((bottom + 1) * img.height) / h };
+          return top < 0 ? null : { top: (top * srcH) / h, bottom: ((bottom + 1) * srcH) / h };
         } catch {
           return null;
         }
@@ -1907,9 +2002,29 @@ window.__runReplayExport = async function ({
       const fullContentH = fullRows ? (fullRows.bottom - fullRows.top) / fullImgScale : 0;
       // Fits on screen: show it centered right away instead of where the overview started
       const fullCentered = Boolean(fullRows) && fullContentH + 2 * fullMargin <= height - fH;
+      // Other modes: the capture can be a bit taller than the screen even when everything on it fits (empty
+      // space below the stats), which made the results start low and drift up. When the content fits, it
+      // doesn't scroll: solo results (40L / Blitz...) sit centered above the footer from the first frame,
+      // multiplayer results stay where TETR.IO puts them.
+      let resultFits = false;
+      let soloShiftY = null;
+      if (!isZenithTabs && nativeResultImg) {
+        const natS = nativeResultImg.width / width;
+        const footDst = resultFooterH > 0 && resultFooterH < height ? resultFooterH : 0;
+        const bodySrcH = Math.max(1, Math.round(nativeResultImg.height - footDst * natS));
+        const rows = contentRows(nativeResultImg, bodySrcH);
+        const viewH = height - footDst;
+        if (rows) {
+          const top = rows.top / natS;
+          const bottom = rows.bottom / natS;
+          resultFits = bottom - top <= viewH;
+          if (resultFits && singleplayer && !isZenith) soloShiftY = Math.round((viewH - (bottom - top)) / 2 - top);
+          else if (resultFits && bottom > viewH) resultFits = false; // fits, but only if moved: keep the scroll
+        }
+      }
       const maxScrollY = isZenithTabs
         ? (fullCentered ? 0 : Math.max(0, Math.round(fullResultImg.height / fullImgScale) - (height - fH)))
-        : (nativeResultImg ? Math.max(0, Math.round(nativeResultImg.height / (nativeResultImg.width / width)) - height) : 0);
+        : (nativeResultImg && !resultFits ? Math.max(0, Math.round(nativeResultImg.height / (nativeResultImg.width / width)) - height) : 0);
       const overviewDur = 2.5;
       const fullPreScrollDur = isZenithTabs ? 0.35 : 0;
       const scrollDur = isZenithTabs && !fullCentered ? Math.max(4.0, Math.min(12.0, maxScrollY / 75)) : 0;
@@ -2060,6 +2175,21 @@ window.__runReplayExport = async function ({
           } else {
             const srcViewH = Math.round(viewH * fullImgScale);
             ctx.drawImage(fullResultImg, 0, srcScrollY, fullResultImg.width, srcViewH, 0, 0, width, viewH);
+          }
+        } else if (nativeResultImg && soloShiftY !== null) {
+          // solo results that fit: centered above the footer, no scrolling
+          const natScale = nativeResultImg.width / width;
+          const footerH = resultFooterH > 0 && resultFooterH < height ? resultFooterH : 0;
+          const srcFH = Math.round(footerH * natScale);
+          const bodySrcH = Math.max(1, nativeResultImg.height - srcFH);
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(0, 0, width, height - footerH);
+          ctx.clip();
+          ctx.drawImage(nativeResultImg, 0, 0, nativeResultImg.width, bodySrcH, 0, soloShiftY, width, Math.round(bodySrcH / natScale));
+          ctx.restore();
+          if (footerH > 0) {
+            ctx.drawImage(nativeResultImg, 0, nativeResultImg.height - srcFH, nativeResultImg.width, srcFH, 0, height - footerH, width, footerH);
           }
         } else if (nativeResultImg) {
           const natScale = nativeResultImg.width / width;
@@ -2378,7 +2508,8 @@ window.__runReplayExport = async function ({
   const CUSTOM_BGM_GAIN = 0.75;
   const loadCustomBgm = async (sr) => {
     const p = String(native.settings?.video?.custombgm || '').trim();
-    if (!p || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
+    // Quick Play (Zenith) keeps its own floor-by-floor music, like the custom background
+    if (bgmMode !== 'custom' || isZenith || !p || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
     const cached = window.__trdrCustomBgm;
     if (cached && cached.path === p && cached.sr === sr) return cached.buffer;
     try {

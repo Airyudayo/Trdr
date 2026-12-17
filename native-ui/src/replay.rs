@@ -286,17 +286,37 @@ pub fn fetch_replay_by_id(raw: &str, cache_dir: &Path) -> Result<(String, PathBu
     let id = extract_replay_id(raw)
         .ok_or("Invalid Replay ID. Example: 6e4710799417 or https://tetr.io/#r:6e4710799417")?;
     let url = format!("https://inoue.szy.lol/api/replay/{id}");
-    let resp = ureq::get(&url)
-        .timeout(Duration::from_secs(15))
-        .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(404, _) => format!("Replay {id} not found."),
-            ureq::Error::Status(code, _) => format!("Replay server error (HTTP {code})."),
-            other => format!("Couldn't reach the replay server: {}", other.kind()),
-        })?;
-    let text = resp
-        .into_string()
-        .map_err(|e| format!("Failed to read response: {e}"))?;
+    // The replay server can be slow to send big replays: a longer time limit, no 10 MB cap on the
+    // body, and up to 3 tries when the connection drops or times out (not on 404 / server errors).
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout(Duration::from_secs(120))
+        .build();
+    let mut last_err = String::new();
+    let mut text: Option<String> = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(1500));
+        }
+        let resp: ureq::Response = match agent.get(&url).set("User-Agent", "Trdr/0.6.0").call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(404, _)) => return Err(format!("Replay {id} not found.")),
+            Err(ureq::Error::Status(code, _)) => return Err(format!("Replay server error (HTTP {code}).")),
+            Err(other) => {
+                last_err = format!("Couldn't reach the replay server: {}", other.kind());
+                continue;
+            }
+        };
+        let mut body = String::new();
+        match std::io::Read::read_to_string(&mut resp.into_reader(), &mut body) {
+            Ok(_) => {
+                text = Some(body);
+                break;
+            }
+            Err(e) => last_err = format!("Failed to read response: {e}"),
+        }
+    }
+    let text = text.ok_or(last_err)?;
     let parsed: Value = serde_json::from_str(&text)
         .map_err(|_| "Downloaded replay is not valid JSON.".to_string())?;
     if parsed.get("success").and_then(|s| s.as_bool()) == Some(false) {

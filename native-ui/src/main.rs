@@ -14,7 +14,9 @@ use std::sync::{Arc, Mutex};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::window::WindowBuilder;
+use tao::window::{UserAttentionType, WindowBuilder};
+#[cfg(windows)]
+use tao::platform::windows::IconExtWindows;
 use worker::{RenderJob, WorkerEvent};
 use wry::http::Response;
 use wry::{DragDropEvent, WebViewBuilder};
@@ -434,7 +436,7 @@ fn handle_ipc_request(
         "pickAppearance" => {
             std::thread::spawn(move || {
                 let path = rfd::FileDialog::new()
-                    .set_title("Select TETR.IO Config (.ttc) or TETR.IO PLUS (.tpse)")
+                    .set_title("Select TETR.IO Config (.ttc) or TETR.IO+ (.tpse)")
                     .add_filter("TETR.IO Appearance", &["ttc", "tpse"])
                     .pick_file()
                     .map(|p| Value::String(p.to_string_lossy().to_string()))
@@ -483,8 +485,8 @@ fn handle_ipc_request(
                         .set_title("Select Custom BGM Audio (OGG / MP3 / WAV / FLAC)")
                         .add_filter("Audio", &["ogg", "mp3", "wav", "flac"]),
                     _ => dlg
-                        .set_title("Select TETR.IO PLUS Pack (.tpse)")
-                        .add_filter("TETR.IO PLUS Pack", &["tpse"]),
+                        .set_title("Select TETR.IO+ Pack (.tpse)")
+                        .add_filter("TETR.IO+ Pack", &["tpse"]),
                 };
                 let path = dlg
                     .pick_file()
@@ -603,14 +605,17 @@ fn handle_ipc_request(
         }
         "stopRender" => {
             cancel_flag.store(true, Ordering::SeqCst);
-            let mut stopped = false;
-            if let Ok(mut guard) = active_child.lock() {
-                if let Some(child) = guard.as_mut() {
-                    worker::kill_child_tree(child);
-                    stopped = true;
+            // ending the engine's process tree can take a few seconds on Windows: do it off the UI thread
+            // so the window doesn't freeze
+            let child_ref = active_child.clone();
+            std::thread::spawn(move || {
+                if let Ok(mut guard) = child_ref.lock() {
+                    if let Some(child) = guard.as_mut() {
+                        worker::kill_child_tree(child);
+                    }
                 }
-            }
-            send_resolve(&proxy, id, true, Value::Bool(stopped));
+            });
+            send_resolve(&proxy, id, true, Value::Bool(true));
         }
         "openFolder" => {
             if let Some(fp) = args.get("filePath").and_then(|s| s.as_str()) {
@@ -721,12 +726,26 @@ fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
         .unwrap()
 }
 
+// Window icon. Windows: the trdr.ico resource embedded by build.rs.
+// Other platforms: raw 128x128 RGBA pixels of the logo (native-ui/trdr-icon.rgba).
+#[cfg(windows)]
+fn app_icon() -> Option<tao::window::Icon> {
+    tao::window::Icon::from_resource(1, None).ok()
+}
+
+#[cfg(not(windows))]
+fn app_icon() -> Option<tao::window::Icon> {
+    const ICON_RGBA: &[u8] = include_bytes!("../trdr-icon.rgba");
+    tao::window::Icon::from_rgba(ICON_RGBA.to_vec(), 128, 128).ok()
+}
+
 fn main() -> wry::Result<()> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
 
     let window = WindowBuilder::new()
         .with_title("Trdr — TETR.IO Renderer")
+        .with_window_icon(app_icon())
         .with_decorations(false)
         .with_inner_size(LogicalSize::new(920.0, 760.0))
         .with_min_inner_size(LogicalSize::new(760.0, 620.0))
@@ -828,6 +847,12 @@ fn main() -> wry::Result<()> {
                     }
                     "minimize" => {
                         window.set_minimized(true);
+                    }
+                    // render finished: flash the taskbar button until the user comes back to Trdr
+                    "attention" => {
+                        if !window.is_focused() {
+                            window.request_user_attention(Some(UserAttentionType::Informational));
+                        }
                     }
                     "maximize" => {
                         window.set_maximized(!window.is_maximized());

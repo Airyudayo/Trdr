@@ -362,7 +362,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('dialog:pick-appearance', async () => {
     const res = await dialog.showOpenDialog(mainWin, {
-      title: 'Select TETR.IO Config (.ttc) or TETR.IO PLUS (.tpse)',
+      title: 'Select TETR.IO Config (.ttc) or TETR.IO+ (.tpse)',
       filters: [{ name: 'TETR.IO Appearance', extensions: ['ttc', 'tpse'] }],
       properties: ['openFile'],
     });
@@ -456,6 +456,9 @@ app.whenReady().then(async () => {
 });
 
 app.on('will-quit', () => {
+  // only the Electron UI cleans up its downloads: the engine processes the native UI starts (setup,
+  // preview, render) quit all the time and would delete a replay it just downloaded for rendering
+  if (isCliMode) return;
   try {
     fs.rmSync(path.join(getCacheDir(), 'replays'), { recursive: true, force: true });
   } catch {}
