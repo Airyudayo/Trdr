@@ -64,6 +64,7 @@ const INIT_SCRIPT: &str = r#"
     setupClient: (replayPath) => invoke('setupClient', { replayPath }),
     pickReplay: () => invoke('pickReplay'),
     pickOutput: (defaultPath) => invoke('pickOutput', { defaultPath }),
+    pickOutputDir: (current) => invoke('pickOutputDir', { current }),
     pickAppearance: () => invoke('pickAppearance'),
     pickMedia: (kind) => invoke('pickMedia', { kind }),
     pickTpAsset: (kind) => invoke('pickTpAsset', { kind }),
@@ -411,6 +412,26 @@ fn handle_ipc_request(
                 }
                 let path = dlg
                     .save_file()
+                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                    .unwrap_or(Value::Null);
+                send_resolve(&proxy, id, true, path);
+            });
+        }
+        "pickOutputDir" => {
+            let current = args
+                .get("current")
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_string());
+            std::thread::spawn(move || {
+                let mut dlg = rfd::FileDialog::new().set_title("Choose Default Output Folder");
+                if let Some(c) = current {
+                    let p = Path::new(&c);
+                    if p.is_dir() {
+                        dlg = dlg.set_directory(p);
+                    }
+                }
+                let path = dlg
+                    .pick_folder()
                     .map(|p| Value::String(p.to_string_lossy().to_string()))
                     .unwrap_or(Value::Null);
                 send_resolve(&proxy, id, true, path);
