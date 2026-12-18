@@ -387,7 +387,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         `if(!d&&!off)return;` +
         `this.activeContainers||(this.activeContainers=new Set);` +
         `const px=zs(Ic.x*(t.x??this.parent.ctx.Wh));` +
-        `const py=zs(Ic.x*(Math.min(t.y??20,39)-(this.parent.ctx.B-.5)));` +
+        `const py=zs(Ic.x*(Math.min((t.top??t.y??20)-.5,39)-(this.parent.ctx.B-.5)));` +
         `const parts=[];` +
         `if(d>0)parts.push({t:String(d),c:3841227,s:1,pop:!1});` +
         `if(d>0&&off>0)parts.push({t:"+",c:11842740,s:.6,pop:!1});` +
@@ -434,9 +434,14 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     const found = [...source.matchAll(atkPat)];
     if (found.length === 1) {
       const [all, eVar, tVar, inner] = found[0];
-      const cleanRep = `!${eVar}.c.IsServer()&&(window.__trdrOldAttackStyle?((${tVar}.lastoffensive.defense||${tVar}.lastoffensive.offence)&&(${eVar}.hm.H.board.fx("old_attack")?.create(${tVar}.lastoffensive.defense||0,${tVar}.lastoffensive.offence||0,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y})),${tVar}.lastoffensive.offence):(${tVar}.lastoffensive.defense&&${eVar}.hm.H.board.fx("popup_defense").create(${tVar}.lastoffensive.defense,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}),${tVar}.lastoffensive.offence))){${inner}(window.__trdrOldAttackStyle?(${tVar}.spike.count>=10&&${eVar}.hm.H.board.fx("spike")?.create(${tVar}.spike.count+" \\fb3SPIKE")):${eVar}.hm.H.board.fx("popup_offence").create(${tVar}.spike.count,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}))}`;
+      const cleanRep = `!${eVar}.c.IsServer()&&(window.__trdrOldAttackStyle?((${tVar}.lastoffensive.defense||${tVar}.lastoffensive.offence)&&(${eVar}.hm.H.board.fx("old_attack")?.create(${tVar}.lastoffensive.defense||0,${tVar}.lastoffensive.offence||0,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,top:${tVar}.lastoffensive.top})),${tVar}.lastoffensive.offence):(${tVar}.lastoffensive.defense&&${eVar}.hm.H.board.fx("popup_defense").create(${tVar}.lastoffensive.defense,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}),${tVar}.lastoffensive.offence))){${inner}(window.__trdrOldAttackStyle?(${tVar}.spike.count>=10&&${eVar}.hm.H.board.fx("spike")?.create(${tVar}.spike.count+" \\fb3SPIKE")):${eVar}.hm.H.board.fx("popup_offence").create(${tVar}.spike.count,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}))}`;
       source = source.slice(0, found[0].index) + cleanRep + source.slice(found[0].index + all.length);
     }
+    // Old Attack Style sits above the TOP cleared line (TETR.IO's own popups use the middle one)
+    source = source.replace(
+      /(\w+)\.lastoffensive\.y=Math\.round\((\w+)\.length\?\2\[Math\.round\(\(\2\.length-1\)\/2\)\]:\1\.falling\.y\)/,
+      (m, t, n) => `${m},${t}.lastoffensive.top=${n}.length?Math.min(...${n}):${t}.falling.y`
+    );
   }
 
   return source;
