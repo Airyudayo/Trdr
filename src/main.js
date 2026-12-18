@@ -145,7 +145,7 @@ Options:
   --appearance <file> Optional .ttc or .tpse appearance file
   --graphics <preset> high | medium | low | minimal (default: high)
   --encoder <name>    auto | libx264 | h264_nvenc | h264_amf | h264_qsv | h264_vaapi (default: auto)
-  --bg-opacity <0..100>   Background opacity percentage (default: 100)
+  --bg-opacity <0..100>   Background opacity percentage (default: 100; the app recommends 85, 100 for Quick Play 2)
   --board-opacity <0..100> Board opacity percentage (default: 85)
   --no-countdown      Skip 3-2-1 countdown (still shows GO!)
   --no-profile        Skip fetching & showing player profile cards
