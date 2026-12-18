@@ -1,0 +1,13 @@
+diff --git a/src/client-patcher.js b/src/client-patcher.js
+index 930bfe6..d7ed40c 100644
+--- a/src/client-patcher.js
++++ b/src/client-patcher.js
+@@ -393,7 +393,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
+         `if(d>0&&off>0)parts.push({t:"+",c:11842740,s:.6,pop:!1});` +
+         `if(off>0)parts.push({t:String(off),c:16301056,s:1,pop:!0});` +
+         `const c=new o.Container;` +
+-        `const fSize=zs(Ic.x*(1.45+.05*Math.min(16,d+off)));` +
++        `const fSize=zs(Ic.x*1.9);` +
+         `const gap=zs(Ic.x*.42);` +
+         `let curX=0;const items=[];` +
+         `for(const p of parts){` +

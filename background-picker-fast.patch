@@ -1,0 +1,66 @@
+diff --git a/src/ui/app.js b/src/ui/app.js
+index e5860ad..8666384 100644
+--- a/src/ui/app.js
++++ b/src/ui/app.js
+@@ -3268,6 +3268,32 @@ function bgPickShow(n) {
+   bgPickPreviewLabel.textContent = `TETR.IO Background ${n}`;
+   for (const b of bgPickGrid.children) b.classList.toggle('selected', Number(b.dataset.n) === n);
+ }
++// grid thumbnails: each background is loaded once, one at a time, and drawn small onto a canvas;
++// only the preview card shows a full-size image
++let bgThumbsLoading = false;
++async function loadBgThumbs() {
++  if (bgThumbsLoading) return;
++  bgThumbsLoading = true;
++  for (const b of bgPickGrid.children) {
++    if (b.dataset.drawn) continue;
++    try {
++      const img = new Image();
++      img.decoding = 'async';
++      img.src = tetrioBgUrl(Number(b.dataset.n));
++      await img.decode();
++      const cv = b.querySelector('canvas');
++      const ctx = cv.getContext('2d');
++      ctx.imageSmoothingQuality = 'medium';
++      const sc = Math.max(cv.width / img.naturalWidth, cv.height / img.naturalHeight);
++      const w = img.naturalWidth * sc, h = img.naturalHeight * sc;
++      ctx.drawImage(img, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
++      img.src = '';
++      b.dataset.drawn = '1';
++    } catch {}
++    await new Promise((r) => setTimeout(r, 0));
++  }
++  bgThumbsLoading = false;
++}
+ function openBgPickModal() {
+   if (!bgPickGrid.children.length) {
+     for (let n = 1; n <= TETRIO_BG_COUNT; n++) {
+@@ -3275,13 +3301,14 @@ function openBgPickModal() {
+       b.type = 'button';
+       b.dataset.n = String(n);
+       b.title = `TETR.IO Background ${n}`;
+-      b.innerHTML = `<img loading="lazy" alt="" src="${tetrioBgUrl(n)}" /><span>${n}</span>`;
++      b.innerHTML = `<canvas width="160" height="90"></canvas><span>${n}</span>`;
+       b.addEventListener('click', () => bgPickShow(n));
+       b.addEventListener('dblclick', () => { bgPickShow(n); useBgPick(); });
+       bgPickGrid.appendChild(b);
+     }
+   }
+   bgPickShow(Number(bgNumberInput.value) || 1);
++  loadBgThumbs();
+   bgPickModal.classList.add('open');
+   bgPickModal.setAttribute('aria-hidden', 'false');
+   bgPickGrid.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+diff --git a/src/ui/styles.css b/src/ui/styles.css
+index 36519c4..b46bde9 100644
+--- a/src/ui/styles.css
++++ b/src/ui/styles.css
+@@ -589,7 +589,7 @@ body.welcome-open .window-header > :not(.window-controls) { visibility: hidden;
+ .bg-pick-preview span { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 4px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; }
+ .bg-pick-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; max-height: min(220px, 30vh); overflow-y: auto; scrollbar-gutter: stable; }
+ .bg-pick-grid button { position: relative; padding: 0; border: 2px solid transparent; border-radius: 4px; aspect-ratio: 16 / 9; overflow: hidden; background: var(--subtle); cursor: pointer; }
+-.bg-pick-grid button img { width: 100%; height: 100%; object-fit: cover; display: block; }
++.bg-pick-grid button canvas { width: 100%; height: 100%; display: block; }
+ .bg-pick-grid button span { position: absolute; right: 3px; bottom: 2px; font-size: 10px; color: #fff; text-shadow: 0 0 3px #000; }
+ .bg-pick-grid button:hover { border-color: var(--muted); }
+ .bg-pick-grid button.selected { border-color: var(--accent); }

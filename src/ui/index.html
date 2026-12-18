@@ -370,8 +370,17 @@
             </div>
 
             <div id="customBgField" class="field">
-              <label for="customBgInput">Custom Background</label>
+              <label for="bgModeSelect">Background</label>
               <div class="input-row">
+              <select id="bgModeSelect">
+                <option value="default" selected>Default (random TETR.IO background)</option>
+                <option value="tetrio">TETR.IO Background</option>
+                <option value="custom">Custom</option>
+              </select>
+              <div id="tetrioBgRow" class="hidden"><button id="changeTetrioBgBtn" type="button" class="btn btn-secondary">Change</button></div>
+              </div>
+              <input id="bgNumberInput" type="hidden" value="" />
+              <div id="customBgRow" class="input-row hidden">
                 <input id="customBgInput" type="text" placeholder="Image path or URL" />
                 <button id="pickCustomBgBtn" type="button" class="btn btn-secondary">Browse</button>
                 <button id="clearCustomBgBtn" type="button" class="btn btn-secondary">Clear</button>
@@ -788,6 +797,25 @@
         <button id="presetCreateBtn" type="button" class="btn btn-primary btn-sm">Save Current</button>
       </div>
       <div id="presetList" class="preset-list"></div>
+    </div>
+  </div>
+
+  <!-- TETR.IO BACKGROUND PICKER -->
+  <div id="bgPickModal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal card preset-modal bg-pick-modal" role="dialog" aria-labelledby="bgPickTitle">
+      <div class="preset-head">
+        <div>
+          <h2 id="bgPickTitle">TETR.IO Background</h2>
+          <p class="preset-sub">Pick one of the in-game backgrounds.</p>
+        </div>
+        <button id="bgPickCloseBtn" type="button" class="preset-close" title="Close" aria-label="Close">✕</button>
+      </div>
+      <div class="bg-pick-preview"><img id="bgPickPreviewImg" alt="" /><span id="bgPickPreviewLabel"></span></div>
+      <div id="bgPickGrid" class="bg-pick-grid"></div>
+      <div class="preset-actions bg-pick-actions">
+        <button id="bgPickCancelBtn" type="button" class="btn btn-secondary btn-sm">Cancel</button>
+        <button id="bgPickUseBtn" type="button" class="btn btn-primary btn-sm">Use This Background</button>
+      </div>
     </div>
   </div>
 
