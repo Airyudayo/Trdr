@@ -8,6 +8,7 @@ window.__runReplayExport = async function ({
   height,
   fps,
   maxSeconds,
+  roundDurations = [], // seconds of play per round (from the replay), for the progress bar / ETA
   selectedRounds,
   showHeader = false,
   showScoreboard = true,
@@ -1238,6 +1239,23 @@ window.__runReplayExport = async function ({
   const wallStart = window.__timeline.wallNow();
 
   let encodedCount = 0;
+  // Progress bar: based on video time encoded vs the planned length of the whole video, so it moves
+  // smoothly through every round and the winner/result screens (ETA comes from this)
+  let plannedSec = 0;
+  for (let k = 0; k < targetRounds.length; k++) {
+    const rn = targetRounds[k];
+    plannedSec += (Number(roundDurations[rn - 1]) || 60) + 4; // countdown, KO, round change
+    if (roundScreen && !clip && !singleplayer && targetRounds[k + 1] === rn + 1) plannedSec += 6.4;
+  }
+  if (!clip && !singleplayer && showWinnerScreen && scoreboard?.final && targetRounds[targetRounds.length - 1] === roundCount) plannedSec += 5;
+  let plannedResultSec = !clip && showResultScreen ? 9 : 0;
+  let lastProgress = 0.08;
+  const videoProgress = () => {
+    const total = Math.max(1, plannedSec + plannedResultSec);
+    const p = 0.08 + 0.81 * Math.min(1, encodedCount / fps / total);
+    lastProgress = Math.max(lastProgress, Math.min(0.89, p));
+    return lastProgress;
+  };
   let skipRoundFlash = false; // the score bar already flashed before the Round Score Screen
   let totalSimFrames = 0;
   let finishedAll = true;
@@ -1252,7 +1270,7 @@ window.__runReplayExport = async function ({
         ? false
         : singleplayer
           ? Boolean(countdown) // Opening Countdown (Settings) is for multiplayer only
-          : Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0);
+          : Boolean(countdown) || (Boolean(firstRoundCountdown) && rIdx === 0 && roundNum === 1); // Opening Countdown: only when the render starts at round 1
     }
 
     if (autoAdvanced) {
@@ -1385,9 +1403,11 @@ window.__runReplayExport = async function ({
     skipRoundFlash = false;
     const isFinalRound = rIdx === targetRounds.length - 1 && (singleplayer || roundNum === roundCount);
     const shouldShowWinnerScreen = isFinalRound && !singleplayer && Boolean(scoreboard?.final) && Boolean(showWinnerScreen);
-    const shouldShowResultScreen = isFinalRound && Boolean(showResultScreen);
+    // Last round of this render (also when specific rounds were picked): the result screen follows it
+    const isLastChosen = rIdx === targetRounds.length - 1;
+    const shouldShowResultScreen = isLastChosen && Boolean(showResultScreen);
     const shouldDeferResultBgm = shouldShowWinnerScreen && shouldShowResultScreen;
-    const shouldMuteInterRoundBgm = !isFinalRound && !singleplayer;
+    const shouldMuteInterRoundBgm = !isLastChosen && !singleplayer;
     let deferredResultBgm = null;
     let deferredResultBgmIsRandom = false;
     const origBgmPlaySmoothly = native.audio?.BgmPlaySmoothly;
@@ -1485,11 +1505,11 @@ window.__runReplayExport = async function ({
       }
       if (koFrame < 0 && rtWasEnabled && rt?.classList.contains('disabled')) {
         koFrame = i;
-        if (isFinalRound) window.__trdrBgmAfterGame = true;
+        if (isLastChosen) window.__trdrBgmAfterGame = true;
         // last round: the music fades out on the KO (0.5 s), TETR.IO's BGM and custom BGM alike.
         // Not Zenith: its music ends itself with the ending of the part that's playing (every floor,
         // normal / reversed / expert), which TETR.IO starts when the run is over
-        if (isFinalRound && !clip && !isZenith && (shouldShowWinnerScreen || shouldShowResultScreen)) {
+        if (isLastChosen && !clip && !isZenith && (shouldShowWinnerScreen || shouldShowResultScreen)) {
           try { (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.5); } catch {}
           customBgmEndFrame = encodedCount + Math.round(0.5 * fps);
         }
@@ -1648,7 +1668,9 @@ window.__runReplayExport = async function ({
           drawMatchScoreboard({
             s1: scores.s1,
             s2: scores.s2,
-            flashSide: skipFlashThisRound ? 0 : scoredSide,
+            // Flash only when the previous round was rendered right before this one: a render that starts
+            // mid-match (or jumps over rounds) shows the score as it stands, without a flash
+            flashSide: skipFlashThisRound || targetRounds[rIdx - 1] !== roundNum - 1 ? 0 : scoredSide,
             flashElapsedSec: i / fps,
           });
         }
@@ -1765,7 +1787,7 @@ window.__runReplayExport = async function ({
         const previewDataUrl = previewCanvas.toDataURL('image/jpeg', 0.65);
         bridge.sendProgress({
           stage: `Rendering round ${roundNum}/${roundCount} (${renderedSec.toFixed(1)}s)`,
-          progress: Math.min(0.88, 0.08 + 0.8 * ((rIdx + 0.5) / targetRounds.length)),
+          progress: videoProgress(),
           renderedSeconds: renderedSec,
           frame: encodedCount,
           speed: elapsedWall > 0.1 ? renderedSec / elapsedWall : 0,
@@ -1790,7 +1812,7 @@ window.__runReplayExport = async function ({
       audioEndSec,
     });
     if (!roundFinished) finishedAll = false;
-    if (isFinalRound && (shouldShowWinnerScreen || shouldShowResultScreen) && customBgmEndFrame === null) customBgmEndFrame = encodedCount;
+    if (isLastChosen && (shouldShowWinnerScreen || shouldShowResultScreen) && customBgmEndFrame === null) customBgmEndFrame = encodedCount;
     if (shouldMuteInterRoundBgm) restoreInterRoundBgm = restoreResultBgm;
 
     // Play TETR.IO's built-in victory SFX + render TETR.IO's exact #victory CSS @keyframes animation
@@ -2008,7 +2030,7 @@ window.__runReplayExport = async function ({
           previewCtx.drawImage(canvas, 0, 0, 320, 180);
           bridge.sendProgress({
             stage: `Rendering TETR.IO Winner Screen (${((vf + 1) / fps).toFixed(1)}s)`,
-            progress: 0.89,
+            progress: videoProgress(),
             renderedSeconds: encodedCount / fps,
             frame: encodedCount,
             round: roundNum,
@@ -2250,6 +2272,9 @@ window.__runReplayExport = async function ({
         : (maxScrollY > 0 ? Math.min(14.0, 8.5 + maxScrollY / 75) : 8.5);
       const fadeOutDur = 0.5;
       const resultFrames = Math.round(fps * (resultDurationSec + fadeOutDur));
+      // real length is known now: re-plan so the bar ends where the screen ends (never goes backwards)
+      plannedSec = encodedCount / fps;
+      plannedResultSec = resultDurationSec + fadeOutDur;
       let bgmFadedOut = false;
       const cx = width / 2;
       let resultSimSteps = 0;
@@ -2678,7 +2703,7 @@ window.__runReplayExport = async function ({
           previewCtx.drawImage(canvas, 0, 0, 320, 180);
           bridge.sendProgress({
             stage: `Rendering Result Screen (${((rf + 1) / fps).toFixed(1)}s)`,
-            progress: 0.91,
+            progress: videoProgress(),
             renderedSeconds: encodedCount / fps,
             frame: encodedCount,
             round: roundNum,

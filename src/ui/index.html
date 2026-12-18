@@ -67,7 +67,7 @@
           <div class="search-tabs" role="tablist">
             <div id="searchTabIndicator" class="search-tab-indicator"></div>
             <button type="button" class="search-tab active" data-mode="league">Tetra League <span class="search-count" data-count="league">0</span></button>
-            <button type="button" class="search-tab" data-mode="zenith">Quick Play <span class="search-count" data-count="zenith">0</span></button>
+            <button type="button" class="search-tab" data-mode="zenith">Quick Play 2 <span class="search-count" data-count="zenith">0</span></button>
             <button type="button" class="search-tab" data-mode="lines40">40 Lines <span class="search-count" data-count="lines40">0</span></button>
             <button type="button" class="search-tab" data-mode="blitz">Blitz <span class="search-count" data-count="blitz">0</span></button>
           </div>
@@ -151,8 +151,8 @@
                   </button>
                   <div id="roundsDropdownMenu" class="dropdown-menu hidden">
                     <div class="dropdown-actions">
-                      <button id="roundsAllBtn" type="button" class="btn btn-secondary btn-sm">All</button>
-                      <button id="roundsNoneBtn" type="button" class="btn btn-secondary btn-sm">Clear</button>
+                      <button id="roundsAllBtn" type="button" class="btn btn-secondary btn-sm">Select all</button>
+                      <button id="roundsNoneBtn" type="button" class="btn btn-secondary btn-sm">Remove all</button>
                     </div>
                     <div id="roundsChecklist" class="dropdown-list"></div>
                   </div>
@@ -161,21 +161,22 @@
             </div>
 
             <div class="checks two-col-checks checks-grid">
-              <label id="countdownLabel" class="check">
-                <input id="countdownCheck" type="checkbox" />
-                <span>Countdown</span>
-              </label>
-              <label id="roundScoreLabel" class="check" title="TETR.IO's big score screen between rounds (multiplayer replays)">
-                <input id="roundScoreCheck" type="checkbox" />
-                <span>Round Score Screen</span>
-              </label>
+              <!-- Left column: the "Show" toggles. Right column: round options -->
               <label class="check">
                 <input id="profileCheck" type="checkbox" checked />
                 <span>Show Profile</span>
               </label>
+              <label id="countdownLabel" class="check">
+                <input id="countdownCheck" type="checkbox" />
+                <span>Countdown</span>
+              </label>
               <label id="winnerScreenLabel" class="check">
                 <input id="winnerScreenCheck" type="checkbox" checked />
                 <span>Show Winner Screen</span>
+              </label>
+              <label id="roundScoreLabel" class="check" title="TETR.IO's big score screen between rounds (multiplayer replays)">
+                <input id="roundScoreCheck" type="checkbox" />
+                <span>Round Score Screen</span>
               </label>
               <label class="check">
                 <input id="resultScreenCheck" type="checkbox" checked />
@@ -304,11 +305,11 @@
               <div class="field">
                 <label for="graphicsSelect">Graphics Preset</label>
                 <select id="graphicsSelect">
-                  <option value="ultra">Ultra (Foreground + Full Shaders)</option>
-                  <option value="high" selected>High (Full Shaders &amp; Particles)</option>
-                  <option value="medium">Medium</option>
-                  <option value="low">Low</option>
-                  <option value="minimal">Minimal</option>
+                  <option value="ultra" title="ALL THE EFFECTS. Use on high-end computers.">Ultra (All effects)</option>
+                  <option value="high" selected title="Most of the particles and effects.">High (Most particles &amp; effects)</option>
+                  <option value="medium" title="Less particles and effects.">Medium (Fewer particles &amp; effects)</option>
+                  <option value="low" title="No particles or effects.">Low (No particles or effects)</option>
+                  <option value="minimal" title="Disables practically everything: highest performance, worst visuals.">Minimal (Practically everything off)</option>
                 </select>
               </div>
               <div class="field">
@@ -515,7 +516,7 @@
             <label for="tpTpsePath">TETR.IO+ Pack (.tpse, optional)</label>
             <div class="input-row">
               <input id="tpTpsePath" type="text" readonly placeholder="No .tpse pack loaded" />
-              <button id="tpLoadTpseBtn" type="button" class="btn btn-secondary">Load .tpse</button>
+              <button id="tpLoadTpseBtn" type="button" class="btn btn-secondary">Browse</button>
               <button id="tpClearTpseBtn" type="button" class="btn btn-secondary">Clear</button>
             </div>
           </div>
@@ -762,7 +763,7 @@
         <p class="info-text">Where your videos are saved. You can change this later in Settings.</p>
         <div class="input-row">
           <input id="welcomeOutputDir" type="text" readonly placeholder="Same folder as the replay" />
-          <button id="welcomePickDirBtn" class="btn btn-secondary">Choose Folder</button>
+          <button id="welcomePickDirBtn" class="btn btn-secondary">Browse</button>
         </div>
       </section>
       <section class="settings-group">
@@ -827,7 +828,7 @@
           <label for="outputDirInput">Default Output Folder</label>
           <div class="input-row">
             <input id="outputDirInput" type="text" readonly placeholder="Same folder as the replay" />
-            <button id="pickOutputDirBtn" class="btn btn-secondary">Change</button>
+            <button id="pickOutputDirBtn" class="btn btn-secondary">Browse</button>
           </div>
         </div>
         <div class="field">
@@ -846,7 +847,7 @@
           <label for="cachePathInput">Client Cache Folder</label>
           <div class="input-row">
             <input id="cachePathInput" type="text" readonly />
-            <button id="setupBtn" class="btn btn-primary">Setup / Update</button>
+            <button id="setupBtn" class="btn btn-primary">Setup</button>
           </div>
         </div>
       </section>

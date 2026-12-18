@@ -951,6 +951,7 @@ async function renderReplay({
         height,
         fps,
         maxSeconds: parsed.estimatedSeconds,
+        roundDurations: parsed.roundDurations || [],
         selectedRounds,
         showHeader,
         showScoreboard: effectiveScoreboard,

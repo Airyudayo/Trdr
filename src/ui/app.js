@@ -299,6 +299,16 @@ function updateStatusDot() {
   if (!statusDot) return;
   const state = busy ? 'busy' : engineState;
   statusDot.className = `status-dot ${state}`;
+  // Badge: "Engine Busy" while rendering / setting up, back to the engine state after
+  if (clientBadge && engineState !== 'warn') {
+    if (busy) {
+      clientBadge.textContent = 'Engine Busy';
+      clientBadge.className = 'badge badge-busy';
+    } else if (clientBadge.textContent === 'Engine Busy') {
+      clientBadge.textContent = engineState === 'ok' ? 'Engine Ready' : 'Setup Needed';
+      clientBadge.className = `badge ${engineState === 'ok' ? 'badge-ok' : 'badge-warn'}`;
+    }
+  }
   const label = { busy: 'Rendering', ok: 'Engine Ready', error: 'Setup Needed', warn: 'Checking...' }[state];
   settingsBtn?.setAttribute('title', `Settings · ${label}`);
 }
@@ -505,6 +515,11 @@ const BGM_TRACKS = {
     ["ultra-super-heros", "ULTRA SUPER HEROES \u2014 KAMOKING"]
   ],
 };
+// Calm / Battle: show how many soundtracks each list has
+for (const o of bgmModeSelect?.options || []) {
+  const n = BGM_TRACKS[o.value]?.length;
+  if (n) o.textContent = `${o.textContent} (${n} soundtracks)`;
+}
 function fillBgmTracks(mode, keepId) {
   const list = BGM_TRACKS[mode] || [];
   bgmTrackSelect.innerHTML = '';
@@ -1007,6 +1022,48 @@ function updateRoundsSummary() {
   }
 }
 
+// Specific rounds picked (not all): Round Score Screen and Winner Screen are greyed out; picking all rounds
+// again brings back the user's own settings. Countdown keeps its state. Result Screen still works (after the
+// last picked round).
+let roundsPartialLock = false;
+const PARTIAL_ROUNDS_TIP = 'Not available when specific rounds are picked. Pick all rounds to use it.';
+function applyPartialRoundsLock() {
+  const boxes = [...roundsChecklist.querySelectorAll('input[type="checkbox"]')];
+  const partial = boxes.length > 0 && boxes.some((b) => !b.checked);
+  if (partial && !roundsPartialLock) {
+    roundsPartialLock = true;
+    if (roundScoreCheck && !roundScoreCheck.disabled) {
+      roundScoreCheck.checked = false;
+      roundScoreCheck.disabled = true;
+      roundScoreLabel.title = PARTIAL_ROUNDS_TIP;
+      // Round Score Screen locked Countdown on: unlock it but keep its current state
+      countdownBeforeRoundScore = null;
+      if (!countdownLockedByMode) {
+        countdownCheck.disabled = false;
+        countdownLabel.title = '';
+      }
+    }
+    if (winnerScreenCheck && !winnerScreenCheck.disabled) {
+      winnerScreenCheck.checked = false;
+      winnerScreenCheck.disabled = true;
+      if (winnerScreenLabel) winnerScreenLabel.title = PARTIAL_ROUNDS_TIP;
+    }
+  } else if (!partial && roundsPartialLock) {
+    roundsPartialLock = false;
+    if (roundScoreCheck && roundScoreLabel.title === PARTIAL_ROUNDS_TIP) {
+      roundScoreCheck.disabled = false;
+      roundScoreCheck.checked = renderPref('roundScreen', roundScoreCheck.defaultChecked);
+      roundScoreLabel.title = "TETR.IO's big score screen between rounds";
+      syncRoundScoreCountdown();
+    }
+    if (winnerScreenCheck && winnerScreenLabel?.title === PARTIAL_ROUNDS_TIP) {
+      winnerScreenCheck.disabled = false;
+      winnerScreenCheck.checked = renderPref('winnerScreen', true);
+      winnerScreenLabel.title = '';
+    }
+  }
+}
+
 function populateRoundsChecklist(roundCount, singleplayer = false) {
   totalReplayRounds = roundCount;
   isSingleplayerReplay = Boolean(singleplayer);
@@ -1017,6 +1074,7 @@ function populateRoundsChecklist(roundCount, singleplayer = false) {
     roundsDropdownBtn.disabled = true;
     roundsSummary.textContent = 'Solo (1)';
     roundsDropdown.setAttribute('data-tooltip', 'Solo replays (.ttr / 40L / Blitz) only have 1 round.');
+    applyPartialRoundsLock();
     return;
   }
 
@@ -1030,6 +1088,7 @@ function populateRoundsChecklist(roundCount, singleplayer = false) {
     cb.checked = true;
     cb.addEventListener('change', () => {
       updateRoundsSummary();
+      applyPartialRoundsLock();
       updateButtons();
     });
     const span = document.createElement('span');
@@ -1040,6 +1099,7 @@ function populateRoundsChecklist(roundCount, singleplayer = false) {
   }
   roundsDropdownBtn.disabled = roundCount <= 0;
   updateRoundsSummary();
+  applyPartialRoundsLock();
 }
 
 roundsDropdownBtn.addEventListener('click', (e) => {
@@ -1058,6 +1118,7 @@ roundsAllBtn.addEventListener('click', () => {
     cb.checked = true;
   });
   updateRoundsSummary();
+  applyPartialRoundsLock();
   updateButtons();
 });
 
@@ -1066,6 +1127,7 @@ roundsNoneBtn.addEventListener('click', () => {
     cb.checked = false;
   });
   updateRoundsSummary();
+  applyPartialRoundsLock();
   updateButtons();
 });
 
@@ -1110,6 +1172,8 @@ function updateButtons() {
 async function refreshClientStatus() {
   const status = await window.api.getClientStatus();
   cachePathInput.value = status.cacheDir || '';
+  // Setup when there's no client yet (first run, or skipped on the welcome screen), Update once one is there
+  setupBtn.textContent = status.ready ? 'Update' : 'Setup';
   if (status.ready) {
     clientBadge.textContent = 'Engine Ready';
     clientBadge.className = 'badge badge-ok';
@@ -1234,8 +1298,8 @@ function buildSuggestedOutputFilename(info) {
   const modeMap = {
     zenith: 'Zenith',
     zenithex: 'Zenith',
-    '40l': '40lines',
-    blitz: 'blitz',
+    '40l': '40L',
+    blitz: 'Blitz',
   };
   const modeLabel = modeMap[modeLower] || sanitizeFilenamePart(info.mode || 'solo') || 'solo';
   return `${player}_${modeLabel}.mp4`;
@@ -1304,7 +1368,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
       splitRoundsCheck.disabled = true;
       if (splitRoundsLabel) {
         splitRoundsLabel.title = isQp2
-          ? 'Split Round Clips is not available for Quick Play 2 (Zenith) replays.'
+          ? 'Split Round Clips is not available for Quick Play 2 replays.'
           : 'Split Round Clips is only available for multiplayer (.ttrm) replays.';
       }
     } else {
@@ -1325,7 +1389,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
       if (isQp2) {
         nowPlayingCheck.checked = false;
         nowPlayingCheck.disabled = true;
-        if (nowPlayingLabel) nowPlayingLabel.title = 'Now Playing is not available for Quick Play 2 (Zenith) replays.';
+        if (nowPlayingLabel) nowPlayingLabel.title = 'Now Playing is not available for Quick Play 2 replays.';
       } else {
         if (nowPlayingCheck.disabled) nowPlayingCheck.checked = renderPref('nowPlaying', false);
         nowPlayingCheck.disabled = false;
@@ -1340,7 +1404,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
         winnerScreenCheck.disabled = true;
         if (winnerScreenLabel) {
           winnerScreenLabel.title = isQp2
-            ? 'Winner Screen is not available for Quick Play 2 (Zenith) replays.'
+            ? 'Winner Screen is not available for Quick Play 2 replays.'
             : 'Winner Screen is only available for multiplayer (.ttrm) replays.';
         }
       } else {

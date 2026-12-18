@@ -105,6 +105,7 @@ input[type="range"] { width: 100%; }
 .badge { padding: 4px 10px; border-radius: 4px; font-size: 12px; }
 .badge-ok { background: var(--ok-bg); color: var(--ok); }
 .badge-warn { background: var(--warn-bg); color: var(--warn); }
+.badge-busy { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
 .pill { font-size: 12px; color: var(--muted); }
 .pill.live { color: var(--accent); font-weight: 600; }
 
@@ -190,11 +191,12 @@ input[type="range"] { width: 100%; }
 .nav-collapsed .topbar { width: 56px; }
 /* Engine status dot on the Settings button, shown while the collapsed bar hides the badge */
 #settingsBtn { position: relative; }
-.status-dot { position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--warn); box-shadow: 0 0 0 2px var(--bg); opacity: 0; transition: opacity .15s ease; pointer-events: none; }
-.status-dot.ok { background: var(--ok); }
-.status-dot.error { background: var(--danger); }
-.status-dot.busy { background: var(--accent); animation: status-pulse 1.2s ease-in-out infinite; }
-@keyframes status-pulse { 50% { opacity: .35; } }
+.status-dot { position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; color: var(--warn); background: currentColor; box-shadow: 0 0 3px currentColor, 0 0 8px currentColor; opacity: 0; transition: opacity .15s ease; pointer-events: none; }
+.status-dot.ok { color: var(--ok); }
+.status-dot.error { color: var(--danger); }
+/* Busy: even neon pulse, the dot dims and its glow shrinks (opacity is left alone: it shows/hides the dot) */
+.status-dot.busy { color: var(--accent); animation: status-neon 2s ease-in-out infinite; }
+@keyframes status-neon { 50% { filter: brightness(.55); box-shadow: 0 0 1px currentColor, 0 0 3px currentColor; } }
 .nav-collapsed .status-dot { opacity: 1; }
 .nav-collapsed .topbar:not(.hold):hover .status-dot,
 .nav-collapsed .topbar:has(:focus-visible) .status-dot { opacity: 0; animation: none; }
