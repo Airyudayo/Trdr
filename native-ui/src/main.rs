@@ -45,9 +45,9 @@ const INIT_SCRIPT: &str = r#"
     }
   };
 
-  window.__onNativeFileDrop = (filePath) => {
-    if (filePath && typeof loadReplayFile === 'function') {
-      loadReplayFile(filePath);
+  window.__onNativeFileDrop = (paths) => {
+    if (paths && typeof openReplayFiles === 'function') {
+      openReplayFiles(paths);
     }
   };
 
@@ -97,7 +97,7 @@ enum UserEvent {
         payload: Value,
     },
     Progress(Value),
-    FileDrop(String),
+    FileDrop(Vec<String>),
     WindowAction(String),
 }
 
@@ -382,10 +382,16 @@ fn handle_ipc_request(
         "pickReplay" => {
             std::thread::spawn(move || {
                 let path = rfd::FileDialog::new()
-                    .set_title("Select TETR.IO Replay")
+                    .set_title("Select TETR.IO Replays")
                     .add_filter("TETR.IO Replays", &["ttr", "ttrm", "json"])
-                    .pick_file()
-                    .map(|p| Value::String(p.to_string_lossy().to_string()))
+                    .pick_files()
+                    .map(|ps| {
+                        Value::Array(
+                            ps.iter()
+                                .map(|p| Value::String(p.to_string_lossy().to_string()))
+                                .collect(),
+                        )
+                    })
                     .unwrap_or(Value::Null);
                 send_resolve(&proxy, id, true, path);
             });
@@ -804,14 +810,18 @@ fn main() -> wry::Result<()> {
         })
         .with_url("app://localhost/index.html")
         .with_initialization_script(INIT_SCRIPT)
+        .with_initialization_script(&format!(
+            "window.__trdrVersion = {:?};",
+            env!("CARGO_PKG_VERSION")
+        ))
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::IpcRequest(req.body().clone()));
         })
         .with_drag_drop_handler(move |ev| {
             if let DragDropEvent::Drop { paths, .. } = ev {
-                if let Some(first) = paths.first() {
+                if !paths.is_empty() {
                     let _ = drop_proxy.send_event(UserEvent::FileDrop(
-                        first.to_string_lossy().to_string(),
+                        paths.iter().map(|p| p.to_string_lossy().to_string()).collect(),
                     ));
                 }
             }
@@ -869,10 +879,10 @@ fn main() -> wry::Result<()> {
                     );
                     let _ = webview.evaluate_script(&js);
                 }
-                UserEvent::FileDrop(path) => {
+                UserEvent::FileDrop(paths) => {
                     let js = format!(
                         "window.__onNativeFileDrop({});",
-                        serde_json::to_string(&path).unwrap_or_else(|_| "null".to_string())
+                        serde_json::to_string(&paths).unwrap_or_else(|_| "null".to_string())
                     );
                     let _ = webview.evaluate_script(&js);
                 }

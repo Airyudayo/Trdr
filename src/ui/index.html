@@ -45,11 +45,12 @@
       <div class="search-bar-wrap">
         <div class="search-bar">
           <svg class="search-icon" aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
-          <input id="replayIdInput" type="text" placeholder="Search Replay: player username or Replay ID / URL..." autocomplete="off" />
+          <input id="replayIdInput" type="text" placeholder="Paste a replay ID / URL, search for a username or recent replays" autocomplete="off" />
           <button id="clearSearchBtn" type="button" class="search-clear hidden" title="Clear" aria-label="Clear">✕</button>
           <button id="fetchReplayBtn" type="button" class="btn btn-primary btn-sm">Search</button>
         </div>
 
+        <div id="recentPanel" class="recent-panel hidden" role="listbox" aria-label="Recent replays"></div>
         <div id="searchResultsPanel" class="search-panel">
           <div class="search-panel-head">
             <div class="search-player-info">
@@ -95,9 +96,9 @@
           <section class="card">
             <h2>Replay &amp; Output</h2>
             <div id="dropZone" class="drop-zone">
-              <p class="drop-title">Drag &amp; drop a <code>.ttr</code> or <code>.ttrm</code> file here</p>
-              <p class="drop-sub">or</p>
-              <button id="pickReplayBtn" class="btn btn-primary">Browse Replay</button>
+              <p class="drop-title">Drag &amp; drop <code>.ttr</code> / <code>.ttrm</code> files here</p>
+              <p class="drop-sub">Drop or pick several to add them all to the Render Queue</p>
+              <button id="pickReplayBtn" class="btn btn-primary">Browse Replays</button>
             </div>
 
             <div id="replayMeta" class="meta-box hidden">
@@ -295,6 +296,10 @@
             <div id="clipOverlay" class="clip-overlay hidden"><span id="clipOverlayText">Rendering preview...</span></div>
           </div>
           <p id="clipInfo" class="muted clip-info">720p · 30 FPS · re-renders when you change a setting</p>
+          <div class="preset-actions">
+            <button id="managePresetsBtn" type="button" class="btn btn-secondary btn-sm">Manage Presets</button>
+            <button id="savePresetBtn" type="button" class="btn btn-primary btn-sm">Save Preset</button>
+          </div>
         </section>
       </div>
       <div class="grid">
@@ -715,31 +720,56 @@
     <section id="tab-info" class="tab-panel">
       <div class="grid">
         <section class="card">
-          <h2>About TETR.IO Replay Renderer</h2>
+          <h2>About Trdr, a TETR.IO replay renderer</h2>
           <p class="info-text">
-            Uses TETR.IO's actual WebGL/PixiJS renderer and WebAudio graph with a deterministic 60Hz virtual clock,
-            producing authentic visuals and sample-accurate audio without TETR.IO's replay tool UI.
+            Trdr plays replays in TETR.IO's own client (its WebGL/PixiJS renderer and WebAudio) on a deterministic
+            virtual clock, so the board, effects and sound match the game, without the replay viewer's UI.
           </p>
           <div class="meta-box">
+            <div class="meta-row"><span>Version</span><strong id="aboutVersion">-</strong></div>
             <div class="meta-row"><span>Replay Formats</span><strong>.ttr (Solo), .ttrm (Multiplayer)</strong></div>
-            <div class="meta-row"><span>Appearance Packs</span><strong>.ttc (Config), .tpse (TETR.IO+)</strong></div>
-            <div class="meta-row"><span>Output Container</span><strong>MP4 (H.264 + AAC 192kbps, 60 FPS)</strong></div>
+            <div class="meta-row"><span>TETR.IO+ Packs</span><strong>.tpse (skin, ghost, SFX, music, backgrounds)</strong></div>
+            <div class="meta-row"><span>Output</span><strong>MP4 (H.264 + AAC 192 kbps), up to 1440p, 30 or 60 FPS</strong></div>
+            <div class="meta-row"><span>Source</span><strong>github.com/Airyudayo/Trdr</strong></div>
           </div>
+          <p class="info-text">Trdr is a fan-made tool and is not affiliated with TETR.IO.</p>
         </section>
 
         <section class="card">
           <h2>CLI Quick Reference</h2>
-          <pre class="code-box"># Download &amp; cache TETR.IO client
+          <pre class="code-box"># Download &amp; cache the TETR.IO client
 ./render.sh --setup
 
-# Render full replay (1080p60)
+# Render a full replay (1080p60)
 ./render.sh match.ttrm output.mp4
 
-# Render specific rounds + split clips
-./render.sh match.ttrm out.mp4 --rounds 1,3,5 --split-rounds</pre>
+# Pick rounds + one clip per round
+./render.sh match.ttrm out.mp4 --rounds 1,3,5 --split-rounds
+
+# 720p30, no result screen
+./render.sh game.ttr out.mp4 --width 1280 --height 720 --fps 30 --no-result-screen
+
+# All options
+./render.sh --help</pre>
         </section>
       </div>
     </section>
+  </div>
+
+  <!-- PRESETS MODAL -->
+  <div id="presetModal" class="modal-backdrop" aria-hidden="true">
+    <div class="modal card preset-modal" role="dialog" aria-labelledby="presetModalTitle">
+      <div class="card-head-row">
+        <h2 id="presetModalTitle">Presets</h2>
+        <button id="presetCloseBtn" type="button" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+      <p class="info-text">A preset keeps every Customize setting (graphics, effects, audio, music, background).</p>
+      <div class="input-row preset-new-row">
+        <input id="presetNameInput" type="text" maxlength="40" placeholder="New preset name, e.g. YouTube 1080p60" autocomplete="off" />
+        <button id="presetCreateBtn" type="button" class="btn btn-primary">Save Current</button>
+      </div>
+      <div id="presetList" class="preset-list"></div>
+    </div>
   </div>
 
   <!-- WELCOME MODAL (first launch only) -->

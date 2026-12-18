@@ -879,6 +879,227 @@ for (const [, el] of [
 }
 
 loadEngineConfig();
+
+// Customize presets: named snapshots of every Customize setting (the same data as the saved engineConfig).
+// Stored in localStorage 'enginePresets' as [{ name, data, savedAt }].
+const PRESET_STORAGE_KEY = 'enginePresets';
+const presetModal = document.getElementById('presetModal');
+const presetList = document.getElementById('presetList');
+const presetNameInput = document.getElementById('presetNameInput');
+let presetRenaming = -1;
+let presetConfirmDelete = -1;
+let presetMenuOpen = -1;
+let presetLastLoaded = null;
+function readPresets() {
+  try {
+    const list = JSON.parse(localStorage.getItem(PRESET_STORAGE_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((p) => p && typeof p.name === 'string' && typeof p.data === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+function writePresets(list) {
+  try { localStorage.setItem(PRESET_STORAGE_KEY, JSON.stringify(list)); } catch {}
+  renderPresetList();
+}
+function currentEngineSnapshot() {
+  saveEngineConfig();
+  return localStorage.getItem(ENGINE_STORAGE_KEY) || '{}';
+}
+function presetTime(t) {
+  try { return new Date(t).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }); } catch { return ''; }
+}
+function uniquePresetName(name, list, skip = -1) {
+  const base = name.trim().slice(0, 40) || 'Preset';
+  const taken = new Set(list.filter((_, i) => i !== skip).map((p) => p.name.toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let n = 2; ; n++) if (!taken.has(`${base} (${n})`.toLowerCase())) return `${base} (${n})`;
+}
+function saveCurrentAsPreset() {
+  const list = readPresets();
+  const name = uniquePresetName(presetNameInput?.value || `Preset ${list.length + 1}`, list);
+  list.unshift({ name, data: currentEngineSnapshot(), savedAt: Date.now() });
+  presetLastLoaded = name;
+  if (presetNameInput) presetNameInput.value = '';
+  writePresets(list);
+  statusText.textContent = `Saved preset "${name}".`;
+}
+function loadPreset(p) {
+  try {
+    JSON.parse(p.data);
+    localStorage.setItem(ENGINE_STORAGE_KEY, p.data);
+    loadEngineConfig();
+    syncBgmUi();
+    saveEngineConfig();
+    scheduleClip();
+    presetLastLoaded = p.name;
+    statusText.textContent = `Loaded preset "${p.name}".`;
+    closePresetModal();
+  } catch (err) {
+    showErrorToast(`Couldn't load preset "${p.name}": ${err.message}`);
+  }
+}
+function presetButton(text, cls, onClick) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `btn btn-sm ${cls}`;
+  b.textContent = text;
+  b.addEventListener('click', onClick);
+  return b;
+}
+function renderPresetList() {
+  if (!presetList) return;
+  const list = readPresets();
+  presetList.innerHTML = '';
+  if (!list.length) {
+    const empty = document.createElement('div');
+    empty.className = 'preset-empty';
+    empty.textContent = 'No presets yet. Type a name above and press Save Current.';
+    presetList.appendChild(empty);
+    return;
+  }
+  list.forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'preset-row' + (p.name === presetLastLoaded ? ' active' : '');
+    if (i === presetRenaming) {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.maxLength = 40;
+      input.value = p.name;
+      input.autocomplete = 'off';
+      const commit = () => {
+        const all = readPresets();
+        const name = uniquePresetName(input.value || p.name, all, i);
+        if (presetLastLoaded === all[i].name) presetLastLoaded = name;
+        all[i].name = name;
+        presetRenaming = -1;
+        writePresets(all);
+      };
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') commit();
+        if (e.key === 'Escape') { e.stopPropagation(); presetRenaming = -1; renderPresetList(); }
+      });
+      row.append(input, presetButton('Save', 'btn-primary', commit), presetButton('Cancel', 'btn-secondary', () => {
+        presetRenaming = -1;
+        renderPresetList();
+      }));
+      presetList.appendChild(row);
+      setTimeout(() => { input.focus(); input.select(); }, 0);
+      return;
+    }
+    const name = document.createElement('span');
+    name.className = 'preset-name';
+    name.textContent = p.name;
+    name.title = p.name;
+    const when = document.createElement('small');
+    when.textContent = presetTime(p.savedAt);
+    name.appendChild(when);
+    row.append(
+      name,
+      presetButton('Apply', 'btn-primary', () => loadPreset(p)),
+      presetButton('Overwrite', 'btn-secondary', () => {
+        const all = readPresets();
+        all[i] = { ...all[i], data: currentEngineSnapshot(), savedAt: Date.now() };
+        presetLastLoaded = all[i].name;
+        writePresets(all);
+        statusText.textContent = `Preset "${all[i].name}" overwritten with the current settings.`;
+      }),
+    );
+    // ⋮ menu: Rename / Delete
+    const more = document.createElement('div');
+    more.className = 'preset-more';
+    const moreBtn = document.createElement('button');
+    moreBtn.type = 'button';
+    moreBtn.className = 'preset-more-btn';
+    moreBtn.title = 'More';
+    moreBtn.setAttribute('aria-label', 'More options');
+    moreBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>';
+    moreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      presetMenuOpen = presetMenuOpen === i ? -1 : i;
+      presetConfirmDelete = -1;
+      renderPresetList();
+    });
+    more.appendChild(moreBtn);
+    if (presetMenuOpen === i) {
+      const menu = document.createElement('div');
+      menu.className = 'preset-menu';
+      menu.addEventListener('click', (e) => e.stopPropagation());
+      const item = (text, cls, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `preset-menu-item ${cls}`;
+        b.textContent = text;
+        b.addEventListener('click', fn);
+        menu.appendChild(b);
+      };
+      item('Rename', '', () => {
+        presetRenaming = i;
+        presetMenuOpen = -1;
+        renderPresetList();
+      });
+      item(i === presetConfirmDelete ? 'Confirm Delete' : 'Delete', 'danger', () => {
+        if (presetConfirmDelete !== i) {
+          presetConfirmDelete = i;
+          renderPresetList();
+          return;
+        }
+        const all = readPresets();
+        if (presetLastLoaded === all[i]?.name) presetLastLoaded = null;
+        all.splice(i, 1);
+        presetConfirmDelete = -1;
+        presetMenuOpen = -1;
+        writePresets(all);
+      });
+      more.appendChild(menu);
+    }
+    row.appendChild(more);
+    presetList.appendChild(row);
+  });
+}
+function openPresetModal({ focusName = false } = {}) {
+  if (!presetModal) return;
+  presetRenaming = -1;
+  presetConfirmDelete = -1;
+  presetMenuOpen = -1;
+  renderPresetList();
+  presetModal.classList.add('open');
+  presetModal.setAttribute('aria-hidden', 'false');
+  if (focusName) setTimeout(() => presetNameInput?.focus(), 0);
+}
+function closePresetModal() {
+  presetModal?.classList.remove('open');
+  presetModal?.setAttribute('aria-hidden', 'true');
+}
+document.getElementById('managePresetsBtn')?.addEventListener('click', () => openPresetModal());
+document.getElementById('savePresetBtn')?.addEventListener('click', () => openPresetModal({ focusName: true }));
+document.getElementById('presetCloseBtn')?.addEventListener('click', closePresetModal);
+document.getElementById('presetCreateBtn')?.addEventListener('click', saveCurrentAsPreset);
+presetNameInput?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') saveCurrentAsPreset();
+});
+presetModal?.addEventListener('mousedown', (e) => {
+  if (e.target === presetModal) closePresetModal();
+});
+// a click anywhere else closes an open ⋮ menu
+presetModal?.addEventListener('click', () => {
+  if (presetMenuOpen !== -1) {
+    presetMenuOpen = -1;
+    presetConfirmDelete = -1;
+    renderPresetList();
+  }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape' || !presetModal?.classList.contains('open')) return;
+  if (presetMenuOpen !== -1) {
+    presetMenuOpen = -1;
+    presetConfirmDelete = -1;
+    renderPresetList();
+  } else {
+    closePresetModal();
+  }
+});
+
 if (!bgmTrackSelect.options.length) fillBgmTracks(bgmModeSelect.value);
 syncBgmUi();
 bgmModeSelect.addEventListener('change', () => {
@@ -1311,7 +1532,7 @@ function replaceBasename(filePath, newFilename) {
   return filePath.slice(0, idx + 1) + newFilename;
 }
 
-async function loadReplayFile(filePath, outputDirFromPath = null) {
+async function loadReplayFile(filePath, outputDirFromPath = null, { recent = true } = {}) {
   try {
     const info = await window.api.inspectReplay(filePath);
     selectedReplayPath = info.path;
@@ -1424,10 +1645,179 @@ async function loadReplayFile(filePath, outputDirFromPath = null) {
     }
     statusText.textContent = 'Replay loaded and ready to render.';
     updateButtons();
+    if (recent) rememberRecentReplay({ kind: 'file', path: info.path }, info);
+    return info;
   } catch (err) {
     statusText.textContent = `Error loading replay: ${err.message}`;
     showErrorToast(`Couldn't load the replay: ${err.message}`);
+    return false;
   }
+}
+
+// Recent replays: the last 10 replays that loaded, newest first (localStorage 'recentReplays').
+// Files keep their path; downloads keep the Replay ID / URL that was typed, so they download again
+// (the downloaded copy is only a cache). Shown under the search bar when the empty search box is focused.
+const RECENT_MAX = 10;
+const recentPanel = document.getElementById('recentPanel');
+const recentKey = (e) => (e.kind === 'id' ? `id:${e.id}` : `file:${String(e.path).toLowerCase()}`);
+function readRecentReplays() {
+  try {
+    const list = JSON.parse(localStorage.getItem('recentReplays') || '[]');
+    return Array.isArray(list)
+      ? list.filter((r) => r && ((r.kind === 'id' && r.id) || ((r.kind === 'file' || !r.kind) && typeof r.path === 'string')))
+          .map((r) => ({ kind: r.kind || 'file', ...r }))
+      : [];
+  } catch {
+    return [];
+  }
+}
+function writeRecentReplays(list) {
+  try { localStorage.setItem('recentReplays', JSON.stringify(list.slice(0, RECENT_MAX))); } catch {}
+  if (recentPanel && !recentPanel.classList.contains('hidden')) renderRecentPanel();
+}
+function rememberRecentReplay(entry, info) {
+  const e = {
+    ...entry,
+    name: info?.filename || (entry.path ? String(entry.path).split(/[\\/]/).pop() : entry.id),
+    players: (info?.players || []).join(' vs '),
+    mode: info?.mode || '',
+  };
+  writeRecentReplays([e, ...readRecentReplays().filter((r) => recentKey(r) !== recentKey(e))]);
+}
+function forgetRecentReplay(entry) {
+  writeRecentReplays(readRecentReplays().filter((r) => recentKey(r) !== recentKey(entry)));
+}
+let recentActive = -1;
+function renderRecentPanel() {
+  if (!recentPanel) return;
+  const list = readRecentReplays();
+  recentPanel.innerHTML = '';
+  if (!list.length) {
+    hideRecentPanel();
+    return;
+  }
+  const head = document.createElement('div');
+  head.className = 'recent-head';
+  head.innerHTML = '<span>Recent replays</span>';
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'link-btn';
+  clear.textContent = 'Clear';
+  clear.addEventListener('mousedown', (ev) => {
+    ev.preventDefault();
+    writeRecentReplays([]);
+    hideRecentPanel();
+  });
+  head.appendChild(clear);
+  recentPanel.appendChild(head);
+  list.forEach((r, i) => {
+    const row = document.createElement('div');
+    row.className = 'recent-item' + (i === recentActive ? ' active' : '');
+    row.setAttribute('role', 'option');
+    row.title = r.kind === 'id' ? r.id : r.path;
+    const kind = document.createElement('span');
+    kind.className = 'recent-kind';
+    kind.textContent = r.kind === 'id' ? 'Online' : 'File';
+    const main = document.createElement('span');
+    main.className = 'recent-main';
+    main.textContent = r.players || r.name;
+    const sub = document.createElement('span');
+    sub.className = 'recent-sub';
+    sub.textContent = ` · ${[r.mode, r.kind === 'id' ? r.id : r.name].filter(Boolean).join(' · ')}`;
+    main.appendChild(sub);
+    const rm = document.createElement('button');
+    rm.type = 'button';
+    rm.className = 'recent-remove';
+    rm.title = 'Remove from recents';
+    rm.textContent = '✕';
+    rm.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      forgetRecentReplay(r);
+    });
+    row.append(kind, main, rm);
+    // mousedown (not click) so the search box doesn't lose focus and close the list first
+    row.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      openRecentReplay(r);
+    });
+    recentPanel.appendChild(row);
+  });
+}
+function showRecentPanel() {
+  if (!recentPanel || busy) return;
+  if (!readRecentReplays().length) return;
+  searchResultsPanel?.classList.remove('open');
+  recentActive = -1;
+  recentPanel.classList.remove('hidden');
+  renderRecentPanel();
+}
+function hideRecentPanel() {
+  recentPanel?.classList.add('hidden');
+  recentActive = -1;
+}
+async function openRecentReplay(r) {
+  hideRecentPanel();
+  replayIdInput?.blur();
+  if (r.kind === 'id') {
+    if (replayIdInput) replayIdInput.value = '';
+    if (!(await loadReplayById(r.id))) return;
+    return;
+  }
+  // a file that was moved or deleted drops off the list
+  const info = await loadReplayFile(r.path);
+  if (!info) forgetRecentReplay(r);
+  else document.querySelector('.tab-btn[data-tab="render"]')?.click();
+}
+replayIdInput?.addEventListener('focus', () => {
+  if (!replayIdInput.value.trim()) showRecentPanel();
+});
+replayIdInput?.addEventListener('blur', () => hideRecentPanel());
+replayIdInput?.addEventListener('input', () => {
+  if (replayIdInput.value.trim()) hideRecentPanel();
+  else showRecentPanel();
+});
+replayIdInput?.addEventListener('keydown', (e) => {
+  if (!recentPanel || recentPanel.classList.contains('hidden')) return;
+  const list = readRecentReplays();
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const n = list.length;
+    recentActive = e.key === 'ArrowDown' ? (recentActive + 1) % n : (recentActive - 1 + n) % n;
+    renderRecentPanel();
+  } else if (e.key === 'Enter' && recentActive >= 0 && list[recentActive]) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    openRecentReplay(list[recentActive]);
+  } else if (e.key === 'Escape') {
+    hideRecentPanel();
+  }
+});
+
+const REPLAY_EXT = /\.(ttrm?|json)$/i;
+// Several replays at once (drag & drop or Browse): each one is loaded and added to the Render Queue with the
+// current settings. A single replay just loads, like before.
+async function openReplayFiles(paths) {
+  const files = (Array.isArray(paths) ? paths : [paths]).filter((p) => typeof p === 'string' && REPLAY_EXT.test(p));
+  if (!files.length) return;
+  if (files.length === 1 || busy) {
+    if (files.length > 1) showErrorToast('A render is running: only the first replay was loaded. Add the rest after it finishes.');
+    await loadReplayFile(files[0]);
+    return;
+  }
+  let added = 0;
+  for (const f of files) {
+    if (!(await loadReplayFile(f))) continue;
+    if (addQueueBtn && !addQueueBtn.disabled) {
+      addQueueBtn.click();
+      added++;
+    }
+  }
+  statusText.textContent = `Added ${added} of ${files.length} replays to the Render Queue.`;
+}
+{
+  const v = document.getElementById('aboutVersion');
+  if (v) v.textContent = window.__trdrVersion ? `v${window.__trdrVersion}` : '-';
 }
 
 const searchResultsPanel = document.getElementById('searchResultsPanel');
@@ -1970,7 +2360,9 @@ async function loadReplayById(overrideId = null, { quiet = false } = {}) {
   try {
     const res = await window.api.fetchReplayById(rawId);
     outputAutoGenerated = true;
-    await loadReplayFile(res.path, res.suggestedOutputPath);
+    const info = await loadReplayFile(res.path, res.suggestedOutputPath, { recent: false });
+    if (!info) return false;
+    rememberRecentReplay({ kind: 'id', id: rawId }, info);
     const renderTabBtn = document.querySelector('.tab-btn[data-tab="render"]');
     renderTabBtn?.click();
     return true;
@@ -2536,8 +2928,8 @@ setupBtn.addEventListener('click', async () => {
 });
 
 pickReplayBtn.addEventListener('click', async () => {
-  const filePath = await window.api.pickReplay();
-  if (filePath) await loadReplayFile(filePath);
+  const picked = await window.api.pickReplay();
+  if (picked) await openReplayFiles(picked);
 });
 
 dropZone.addEventListener('dragover', (e) => {
@@ -2548,8 +2940,8 @@ dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover
 dropZone.addEventListener('drop', async (e) => {
   e.preventDefault();
   dropZone.classList.remove('dragover');
-  const file = e.dataTransfer?.files?.[0];
-  if (file?.path) await loadReplayFile(file.path);
+  const paths = [...(e.dataTransfer?.files || [])].map((f) => f.path).filter(Boolean);
+  if (paths.length) await openReplayFiles(paths);
 });
 
 pickOutputBtn.addEventListener('click', async () => {
