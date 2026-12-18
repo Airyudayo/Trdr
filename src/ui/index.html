@@ -295,10 +295,12 @@
             </div>
             <div id="clipOverlay" class="clip-overlay hidden"><span id="clipOverlayText">Rendering preview...</span></div>
           </div>
+          <div class="clip-foot">
           <p id="clipInfo" class="muted clip-info">720p · 30 FPS · re-renders when you change a setting</p>
           <div class="preset-actions">
             <button id="managePresetsBtn" type="button" class="btn btn-secondary btn-sm">Manage Presets</button>
             <button id="savePresetBtn" type="button" class="btn btn-primary btn-sm">Save Preset</button>
+          </div>
           </div>
         </section>
       </div>
@@ -759,14 +761,16 @@
   <!-- PRESETS MODAL -->
   <div id="presetModal" class="modal-backdrop" aria-hidden="true">
     <div class="modal card preset-modal" role="dialog" aria-labelledby="presetModalTitle">
-      <div class="card-head-row">
-        <h2 id="presetModalTitle">Presets</h2>
-        <button id="presetCloseBtn" type="button" class="btn btn-secondary btn-sm">Close</button>
+      <div class="preset-head">
+        <div>
+          <h2 id="presetModalTitle">Presets</h2>
+          <p class="preset-sub">Save your Customize settings and switch between them.</p>
+        </div>
+        <button id="presetCloseBtn" type="button" class="preset-close" title="Close" aria-label="Close">✕</button>
       </div>
-      <p class="info-text">A preset keeps every Customize setting (graphics, effects, audio, music, background).</p>
-      <div class="input-row preset-new-row">
-        <input id="presetNameInput" type="text" maxlength="40" placeholder="New preset name, e.g. YouTube 1080p60" autocomplete="off" />
-        <button id="presetCreateBtn" type="button" class="btn btn-primary">Save Current</button>
+      <div class="preset-new-row">
+        <input id="presetNameInput" type="text" maxlength="40" placeholder="Preset name, e.g. YouTube 1080p60" autocomplete="off" />
+        <button id="presetCreateBtn" type="button" class="btn btn-primary btn-sm">Save Current</button>
       </div>
       <div id="presetList" class="preset-list"></div>
     </div>

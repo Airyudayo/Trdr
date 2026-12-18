@@ -987,13 +987,14 @@ function renderPresetList() {
       setTimeout(() => { input.focus(); input.select(); }, 0);
       return;
     }
-    const name = document.createElement('span');
+    const name = document.createElement('div');
     name.className = 'preset-name';
-    name.textContent = p.name;
     name.title = p.name;
+    const title = document.createElement('strong');
+    title.textContent = p.name;
     const when = document.createElement('small');
-    when.textContent = presetTime(p.savedAt);
-    name.appendChild(when);
+    when.textContent = `Saved ${presetTime(p.savedAt)}`;
+    name.append(title, when);
     row.append(
       name,
       presetButton('Apply', 'btn-primary', () => loadPreset(p)),
@@ -1052,6 +1053,14 @@ function renderPresetList() {
         writePresets(all);
       });
       more.appendChild(menu);
+      // fixed position: the popup's scroll area would clip a menu that hangs below the last row
+      requestAnimationFrame(() => {
+        const r = moreBtn.getBoundingClientRect();
+        const h = menu.offsetHeight;
+        const below = r.bottom + 4 + h <= window.innerHeight - 8;
+        menu.style.top = `${below ? r.bottom + 4 : r.top - 4 - h}px`;
+        menu.style.left = `${Math.max(8, r.right - menu.offsetWidth)}px`;
+      });
     }
     row.appendChild(more);
     presetList.appendChild(row);
@@ -1082,6 +1091,12 @@ presetModal?.addEventListener('mousedown', (e) => {
   if (e.target === presetModal) closePresetModal();
 });
 // a click anywhere else closes an open ⋮ menu
+presetList?.addEventListener('scroll', () => {
+  if (presetMenuOpen !== -1) {
+    presetMenuOpen = -1;
+    renderPresetList();
+  }
+});
 presetModal?.addEventListener('click', () => {
   if (presetMenuOpen !== -1) {
     presetMenuOpen = -1;

@@ -540,21 +540,31 @@ body.welcome-open .window-header > :not(.window-controls) { visibility: hidden; 
 .recent-item:hover .recent-remove { visibility: visible; }
 
 /* Customize presets */
-.preset-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
-.preset-modal { max-width: 560px; display: flex; flex-direction: column; gap: 12px; }
-.preset-new-row { display: flex; gap: 8px; }
-.preset-new-row input { flex: 1; }
-.preset-list { display: flex; flex-direction: column; gap: 6px; }
-.preset-empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
-.preset-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--stroke); border-radius: 6px; background: var(--card); }
-.preset-row.active { border-color: var(--accent); }
-.preset-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.preset-name small { color: var(--muted); margin-left: 6px; }
-.preset-row input { flex: 1; min-width: 0; }
-.preset-more { position: relative; flex: none; }
-.preset-more-btn { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: 4px; background: transparent; color: var(--text); cursor: pointer; }
-.preset-more-btn:hover { background: var(--subtle); }
-.preset-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; min-width: 140px; padding: 4px; background: var(--flyout); border: 1px solid var(--stroke); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.35); display: flex; flex-direction: column; }
-.preset-menu-item { padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.clip-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.clip-foot .clip-info { flex: 1; min-width: 0; }
+.preset-actions { display: flex; gap: 8px; flex: none; }
+.modal.preset-modal { max-width: 500px; display: flex; flex-direction: column; gap: 14px; overflow: hidden; }
+.preset-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.preset-head h2 { margin: 0; }
+.preset-sub { margin: 4px 0 0; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.preset-close { flex: none; width: 28px; height: 28px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
+.preset-close:hover { background: var(--subtle); color: var(--text); }
+.preset-new-row { display: flex; gap: 8px; align-items: center; }
+.preset-new-row input { flex: 1; min-height: 28px; }
+.preset-list { display: flex; flex-direction: column; gap: 4px; max-height: min(320px, 50vh); overflow-y: auto; scrollbar-gutter: stable; }
+/* no 1px jump on focus: same 2px accent line, drawn as a shadow instead of a thicker border */
+.preset-modal input[type="text"]:focus { border-bottom-width: 1px; border-bottom-color: var(--accent); box-shadow: inset 0 -1px 0 var(--accent); }
+.preset-empty { color: var(--muted); font-size: 12px; padding: 12px 0; text-align: center; }
+.preset-row { display: flex; align-items: center; gap: 6px; min-height: 48px; padding: 6px 6px 6px 12px; border-radius: 6px; background: var(--subtle); border-left: 3px solid transparent; }
+.preset-row.active { border-left-color: var(--accent); }
+.preset-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.preset-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.preset-name small { color: var(--muted); font-size: 11px; }
+.preset-row input { flex: 1; min-width: 0; min-height: 28px; }
+.preset-more { flex: none; }
+.preset-more-btn { display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); cursor: pointer; }
+.preset-more-btn:hover { background: var(--stroke); color: var(--text); }
+.preset-menu { position: fixed; z-index: 1000; min-width: 150px; padding: 4px; background: var(--flyout); border: 1px solid var(--stroke); border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.35); display: flex; flex-direction: column; }
+.preset-menu-item { padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
 .preset-menu-item:hover { background: var(--subtle); }
 .preset-menu-item.danger { color: #ff6b6b; }
