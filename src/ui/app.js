@@ -922,7 +922,6 @@ function saveCurrentAsPreset() {
   presetLastLoaded = name;
   if (presetNameInput) presetNameInput.value = '';
   writePresets(list);
-  statusText.textContent = `Saved preset "${name}".`;
 }
 function loadPreset(p) {
   try {
@@ -933,7 +932,6 @@ function loadPreset(p) {
     saveEngineConfig();
     scheduleClip();
     presetLastLoaded = p.name;
-    statusText.textContent = `Loaded preset "${p.name}".`;
     closePresetModal();
   } catch (err) {
     showErrorToast(`Couldn't load preset "${p.name}": ${err.message}`);
@@ -1003,7 +1001,6 @@ function renderPresetList() {
         all[i] = { ...all[i], data: currentEngineSnapshot(), savedAt: Date.now() };
         presetLastLoaded = all[i].name;
         writePresets(all);
-        statusText.textContent = `Preset "${all[i].name}" overwritten with the current settings.`;
       }),
     );
     // ⋮ menu: Rename / Delete
