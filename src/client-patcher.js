@@ -389,7 +389,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         `const px=zs(Ic.x*(t.x??this.parent.ctx.Wh));` +
         `const py=zs(Ic.x*(Math.min(t.y??20,39)-(this.parent.ctx.B-.5)));` +
         `const parts=[];` +
-        `if(d>0)parts.push({t:String(d),c:5484252,s:1,pop:!1});` +
+        `if(d>0)parts.push({t:String(d),c:3841227,s:1,pop:!1});` +
         `if(d>0&&off>0)parts.push({t:"+",c:11842740,s:.6,pop:!1});` +
         `if(off>0)parts.push({t:String(off),c:16301056,s:1,pop:!0});` +
         `const c=new o.Container;` +
@@ -398,8 +398,8 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         `let curX=0;const items=[];` +
         `for(const p of parts){` +
         `const txt=new m.Text(p.t,{font:sc.get("hun"),rasterize:"minimal"===rt.video.graphics,fontSize:Math.round(fSize*p.s),weight:700,tint:p.c,anchor:[.5,.5]});` +
-        `txt.x=curX+txt.width/2;txt.y="+"===p.t?-zs(Ic.x*.06):0;txt.scale.set(p.pop?.7:.5);txt.alpha=1;c.addChild(txt);items.push({txt,pop:p.pop});` +
-        `curX+=txt.width+gap;` +
+        `const w=txt.width;txt.x=curX+w/2;txt.y="+"===p.t?-zs(Ic.x*.06):0;txt.scale.set(p.pop?.7:.5);txt.alpha=1;c.addChild(txt);items.push({txt,pop:p.pop});` +
+        `curX+=w+gap;` +
         `}` +
         `c.pivot.x=Math.max(0,(curX-gap)/2);` +
         `c.x=px;c.y=py;c.zIndex=1e3;` +
