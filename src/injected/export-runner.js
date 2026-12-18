@@ -293,6 +293,7 @@ window.__runReplayExport = async function ({
   }
   // Big B2B Counter (Season 1 replays): read by the patched B2B counter when a board is created
   try { window.__trdrBigB2B = native.settings?.video?.bigb2b === true; } catch {}
+  try { window.__trdrOldAttackStyle = native.settings?.video?.oldattack === true; } catch {}
   // Pro Mode (40L / Blitz): TETR.IO reads it from its own 40L / Blitz game options when it opens a replay
   try {
     const pro = native.settings?.video?.pro === true;
@@ -1716,6 +1717,9 @@ window.__runReplayExport = async function ({
         const drawProfileCard = (prof, side) => {
           if (!prof || !prof.cardImg) return;
           const pCfg = side === 1 && hudLayout?.profile2 ? hudLayout.profile2 : hudLayout?.profile;
+          const pOpacityRaw = Number(pCfg?.opacity);
+          const pOpacity = Number.isFinite(pOpacityRaw) ? Math.max(0, Math.min(1, pOpacityRaw)) : 1;
+          if (pOpacity <= 0) return;
           const pScale = Math.max(0.5, Math.min(1.5, Number(pCfg?.scale) || 1));
           const pDxRaw = Number(pCfg?.dx) || 0;
           const pDyRaw = Number(pCfg?.dy) || 0;
@@ -1747,7 +1751,7 @@ window.__runReplayExport = async function ({
           const offsetY = isTwo ? 0 : Math.round(50 * scale * slideFrac);
 
           ctx.save();
-          ctx.globalAlpha = alpha;
+          ctx.globalAlpha = alpha * pOpacity;
           ctx.drawImage(prof.cardImg, baseX + offsetX, cardY + offsetY, drawW, drawH);
           ctx.restore();
         };

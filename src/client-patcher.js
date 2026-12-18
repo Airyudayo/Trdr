@@ -374,6 +374,71 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     }
   }
 
+  // 20. Old Attack Style (Season 1 floating per-clear counter: "3 + 1" or "4" at clear position)
+  {
+    const pdKey = 'tp.generic.ns.popup_defense=class extends Qc{';
+    const pdIdx = source.indexOf(pdKey);
+    if (pdIdx >= 0) {
+      const oldAtkClass =
+        `tp.generic.ns.old_attack=class extends Qc{` +
+        `create(d,off,t={}){` +
+        `if("off"===rt.video.actiontext||"some"===rt.video.actiontext)return;` +
+        `if(!this.parent.IsFullMode())return;` +
+        `if(!d&&!off)return;` +
+        `this.activeContainers||(this.activeContainers=new Set);` +
+        `const px=zs(Ic.x*(t.x??this.parent.ctx.Wh));` +
+        `const py=zs(Ic.x*(Math.min(t.y??20,39)-(this.parent.ctx.B-.5)));` +
+        `const parts=[];` +
+        `if(d>0)parts.push({t:String(d),c:46335,s:1,pop:!1});` +
+        `if(d>0&&off>0)parts.push({t:"+",c:16777215,s:.78,pop:!1});` +
+        `if(off>0)parts.push({t:String(off),c:16768612,s:1,pop:!0});` +
+        `const c=new o.Container;` +
+        `const fSize=zs(Ic.x*(1.45+.05*Math.min(16,d+off)));` +
+        `const gap=zs(Ic.x*.22);` +
+        `let curX=0;const items=[];` +
+        `for(const p of parts){` +
+        `const txt=new m.Text(p.t,{font:sc.get("hun"),rasterize:"minimal"===rt.video.graphics,fontSize:Math.round(fSize*p.s),weight:700,tint:p.c,anchor:[.5,.5],outlineTint:0,outlineWeight:900,outlineAlpha:.95});` +
+        `txt.x=curX+txt.width/2;txt.y="+"===p.t?-zs(Ic.x*.06):0;txt.scale.set(p.pop?.7:.5);txt.alpha=1;c.addChild(txt);items.push({txt,pop:p.pop});` +
+        `curX+=txt.width+gap;` +
+        `}` +
+        `c.pivot.x=Math.max(0,(curX-gap)/2);` +
+        `c.x=px;c.y=py;c.zIndex=1e3;` +
+        `this.parent.H.holder.addChild(c);` +
+        `this.activeContainers.add(c);` +
+        `const kill=()=>{this.activeContainers?.delete(c);try{c.destroy({children:!0})}catch{}};` +
+        `const growAnim={0:{"scale.x":.5,"scale.y":.5,alpha:1,weight:650,outlineWeight:900,outlineAlpha:.95},.015:{"scale.x":1,"scale.y":1,alpha:1,weight:700,outlineWeight:900,outlineAlpha:.95},1:{"scale.x":.9,"scale.y":.9,alpha:0,weight:0,outlineWeight:0,outlineAlpha:0}};` +
+        `const popAnim={0:{"scale.x":.7,"scale.y":.7,alpha:1,weight:700,outlineWeight:900,outlineAlpha:.95},.03:{"scale.x":1.5,"scale.y":1.5,alpha:1,weight:750,outlineWeight:900,outlineAlpha:.95},.08:{"scale.x":1.15,"scale.y":1.15,alpha:1,weight:725,outlineWeight:900,outlineAlpha:.95},.2:{"scale.x":1,"scale.y":1,alpha:1,weight:700,outlineWeight:900,outlineAlpha:.95},1:{"scale.x":.9,"scale.y":.9,alpha:0,weight:0,outlineWeight:0,outlineAlpha:0}};` +
+        `if("minimal"!==rt.video.graphics){items.forEach(({txt,pop},i)=>{Tc.animate(txt,pop?popAnim:growAnim,2.0,a(.25,.1,.25,1),0===i?kill:void 0);});}` +
+        `else{items.forEach(({txt})=>{txt.scale.set(1);txt.alpha=1;});setTimeout(kill,750);}` +
+        `}` +
+        `delete(){if(this.activeContainers){for(const c of this.activeContainers)try{c.destroy({children:!0})}catch{}this.activeContainers.clear();}}` +
+        `},`;
+      source = source.slice(0, pdIdx) + oldAtkClass + source.slice(pdIdx);
+    }
+    const bounceKey = 'case"bounce":Tc.animate(';
+    const bounceIdx = source.indexOf(bounceKey);
+    if (bounceIdx >= 0) {
+      source =
+        source.slice(0, bounceIdx) +
+        'case"bounce_fast":Tc.animate(this.text,{0:{y:`${this.options.y}r`,alpha:1,weight:600},.1:{y:this.options.y-10+"r",alpha:1,weight:600},.2:{y:`${this.options.y}r`,alpha:1,weight:600},.52:{y:`${this.options.y}r`,alpha:.95,weight:570},.94:{y:`${this.options.y}r`,alpha:0,weight:0},1:{y:`${this.options.y}r`,alpha:0,weight:0}},6,a(.1,.38,0,.88),(()=>{this.delete()}));break;' +
+        source.slice(bounceIdx);
+    }
+    const fxCombo = 'this.effects.set("combo",new tp.generic.ns.splash(this,{size:60,color:16777215,y:255,animation:"bounce",font_opts:{}}))';
+    if (source.split(fxCombo).length === 2) {
+      source = source.replace(
+        fxCombo,
+        `${fxCombo},this.effects.set("spike",new tp.generic.ns.splash(this,{size:39,color:16767332,y:332,animation:"bounce_fast",font_opts:{}})),this.effects.set("old_attack",new tp.generic.ns.old_attack(this,{}))`
+      );
+    }
+    const atkPat = /!(\w+)\.c\.IsServer\(\)&&\((\w+)\.lastoffensive\.defense&&\1\.hm\.H\.board\.fx\("popup_defense"\)\.create\(\2\.lastoffensive\.defense,\{x:\2\.lastoffensive\.x,y:\2\.lastoffensive\.y,evasive:\1\.iom\.IsLocal\(\)\}\),\2\.lastoffensive\.offence\)\)\{([\s\S]*?)\1\.hm\.H\.board\.fx\("popup_offence"\)\.create\(\2\.spike\.count,\{x:\2\.lastoffensive\.x,y:\2\.lastoffensive\.y,evasive:\1\.iom\.IsLocal\(\)\}\)\}/g;
+    const found = [...source.matchAll(atkPat)];
+    if (found.length === 1) {
+      const [all, eVar, tVar, inner] = found[0];
+      const cleanRep = `!${eVar}.c.IsServer()&&(window.__trdrOldAttackStyle?((${tVar}.lastoffensive.defense||${tVar}.lastoffensive.offence)&&(${eVar}.hm.H.board.fx("old_attack")?.create(${tVar}.lastoffensive.defense||0,${tVar}.lastoffensive.offence||0,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y})),${tVar}.lastoffensive.offence):(${tVar}.lastoffensive.defense&&${eVar}.hm.H.board.fx("popup_defense").create(${tVar}.lastoffensive.defense,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}),${tVar}.lastoffensive.offence))){${inner}(window.__trdrOldAttackStyle?(${tVar}.spike.count>=10&&${eVar}.hm.H.board.fx("spike")?.create(${tVar}.spike.count+" \\fc3SPIKE")):${eVar}.hm.H.board.fx("popup_offence").create(${tVar}.spike.count,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}))}`;
+      source = source.slice(0, found[0].index) + cleanRep + source.slice(found[0].index + all.length);
+    }
+  }
+
   return source;
 }
 

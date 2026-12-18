@@ -13,6 +13,7 @@ const autoCheckUpdateCheck = document.getElementById('autoCheckUpdateCheck');
 const showUpToDateToastCheck = document.getElementById('showUpToDateToastCheck');
 const checkUpdateBtn = document.getElementById('checkUpdateBtn');
 const updateCheckStatus = document.getElementById('updateCheckStatus');
+const toastStack = document.getElementById('toastStack');
 const updateToast = document.getElementById('updateToast');
 const updateToastTitle = document.getElementById('updateToastTitle');
 const updateToastSub = document.getElementById('updateToastSub');
@@ -157,6 +158,71 @@ async function runUpdateCheck({ silent = false } = {}) {
 }
 
 checkUpdateBtn?.addEventListener('click', () => runUpdateCheck({ silent: false }));
+function showCornerNotice(title, sub, durationMs = 4200) {
+  if (!toastStack) return;
+  const flipToastStack = (mutate) => {
+    const prev = new Map();
+    for (const item of toastStack.querySelectorAll('.update-toast.is-visible:not(.hidden)')) {
+      prev.set(item, item.getBoundingClientRect().top);
+    }
+    mutate();
+    for (const [item, oldTop] of prev) {
+      if (!item.isConnected) continue;
+      const dy = oldTop - item.getBoundingClientRect().top;
+      if (Math.abs(dy) > 0.5) {
+        item.animate(
+          [{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }],
+          { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+        );
+      }
+    }
+  };
+
+  const el = document.createElement('div');
+  el.className = 'update-toast';
+  el.setAttribute('role', 'status');
+
+  const textWrap = document.createElement('div');
+  textWrap.className = 'update-toast-text';
+  const strong = document.createElement('strong');
+  strong.textContent = title;
+  const span = document.createElement('span');
+  span.textContent = sub;
+  textWrap.append(strong, span);
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'icon-btn';
+  closeBtn.title = 'Dismiss';
+  closeBtn.setAttribute('aria-label', 'Dismiss');
+  closeBtn.textContent = '✕';
+
+  el.append(textWrap, closeBtn);
+  flipToastStack(() => {
+    toastStack.appendChild(el);
+  });
+  void el.offsetWidth;
+  el.classList.add('is-visible');
+
+  let timer = null;
+  const dismiss = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    el.classList.remove('is-visible');
+  };
+  closeBtn.addEventListener('click', dismiss);
+  el.addEventListener('transitionend', (e) => {
+    if (e.propertyName === 'transform' && !el.classList.contains('is-visible')) {
+      flipToastStack(() => el.remove());
+    }
+  });
+  if (durationMs > 0) {
+    timer = setTimeout(dismiss, durationMs);
+  }
+}
+
 updateToastOpenBtn?.addEventListener('click', () => window.api?.openExternal?.(latestReleaseUrl));
 updateToastCloseBtn?.addEventListener('click', () => hideUpdateToast());
 setTimeout(() => {
@@ -459,6 +525,18 @@ function setupSidesSelect(info) {
 const colorShadowCheck = document.getElementById('colorShadowCheck');
 const proCheck = document.getElementById('proCheck');
 const sirenCheck = document.getElementById('sirenCheck');
+const oldAttackCheck = document.getElementById('oldAttackCheck');
+const oldAttackLabel = document.getElementById('oldAttackLabel');
+const OLD_ATTACK_UNLOCK_KEY = 'trdr.oldAttackUnlocked';
+let oldAttackUnlocked = false;
+let currentReplayIsSeason1 = false;
+let bigB2bEggStep = 0;
+let bigB2bWasOff = false;
+try { oldAttackUnlocked = localStorage.getItem(OLD_ATTACK_UNLOCK_KEY) === '1'; } catch { oldAttackUnlocked = false; }
+function syncOldAttackVisibility() {
+  oldAttackLabel?.classList.toggle('hidden', !oldAttackUnlocked);
+}
+syncOldAttackVisibility();
 const bigB2bCheck = document.getElementById('bigB2bCheck');
 const customBgInput = document.getElementById('customBgInput');
 const customBgmInput = document.getElementById('customBgmInput');
@@ -588,6 +666,7 @@ const engineCheckControls = [
   ['fire', fireCheck],
   ['spin', spinCheck],
   ['siren', sirenCheck],
+  ['oldattack', oldAttackCheck],
   ['bigb2b', bigB2bCheck],
 ];
 
@@ -1210,6 +1289,7 @@ resetEngineBtn.addEventListener('click', () => {
   fireCheck.checked = true;
   spinCheck.checked = true;
   sirenCheck.checked = true;
+  if (oldAttackCheck) oldAttackCheck.checked = false;
   bigB2bCheck.checked = false;
   customBgInput.value = '';
   customBgmInput.value = '';
@@ -1556,6 +1636,9 @@ async function loadReplayFile(filePath, outputDirFromPath = null, { recent = tru
     setupSidesSelect(info);
     // Big B2B Counter only matters for Season 1 rules (B2B chaining, no surge)
     bigB2bCheck.disabled = !info.season1;
+    currentReplayIsSeason1 = Boolean(info.season1);
+    bigB2bEggStep = 0;
+    bigB2bWasOff = !bigB2bCheck.checked;
     // Pro Mode is a 40L / Blitz option in TETR.IO
     const proMode = String(info.mode || '').toLowerCase();
     proCheck.disabled = proMode !== '40l' && proMode !== 'blitz';
@@ -2489,6 +2572,7 @@ function buildJobOptions() {
     fire: fireCheck.checked,
     spin: spinCheck.checked,
     siren: sirenCheck.checked,
+    oldattack: Boolean(oldAttackUnlocked && oldAttackCheck?.checked),
     bigb2b: bigB2bCheck.checked,
     // file paths, read by the engine (background: not used in Quick Play)
     custombg: customBgInput.value.trim(),
@@ -2869,6 +2953,7 @@ for (const el of [
   fireCheck,
   spinCheck,
   sirenCheck,
+  oldAttackCheck,
   bigB2bCheck,
   scoreboardCheck,
   headerCheck,
@@ -2877,6 +2962,28 @@ for (const el of [
 ]) {
   el?.addEventListener('change', () => scheduleClip());
 }
+bigB2bCheck?.addEventListener('change', () => {
+  if (oldAttackUnlocked || !currentReplayIsSeason1 || bigB2bCheck.disabled) return;
+  if (!bigB2bCheck.checked) {
+    bigB2bWasOff = true;
+    return;
+  }
+  if (!bigB2bWasOff) return;
+  bigB2bWasOff = false;
+  bigB2bEggStep++;
+  if (bigB2bEggStep === 2) {
+    showCornerNotice('Curiosity killed the cat.', 'Leave old things buried.');
+  } else if (bigB2bEggStep === 3) {
+    showCornerNotice("Play with fire and you'll get burned.", 'Still poking around?');
+  } else if (bigB2bEggStep === 4) {
+    showCornerNotice('Ignorance is bliss, you know.', "One more and there's no going back...");
+  } else if (bigB2bEggStep >= 5) {
+    oldAttackUnlocked = true;
+    try { localStorage.setItem(OLD_ATTACK_UNLOCK_KEY, '1'); } catch {}
+    syncOldAttackVisibility();
+    showCornerNotice('...but satisfaction brought it back.', 'Old Attack Style unlocked!', 5000);
+  }
+});
 for (const el of [customBgInput, customBgmInput]) {
   el?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -3681,9 +3788,11 @@ const hudGroups = {
     x: document.getElementById('hudProfileXRange'),
     y: document.getElementById('hudProfileYRange'),
     s: document.getElementById('hudProfileScaleRange'),
+    o: document.getElementById('hudProfileOpacityRange'),
     xv: document.getElementById('hudProfileXVal'),
     yv: document.getElementById('hudProfileYVal'),
     sv: document.getElementById('hudProfileScaleVal'),
+    ov: document.getElementById('hudProfileOpacityVal'),
     box: document.getElementById('hudBoxProfile'),
     meta: document.getElementById('hudBoxProfileMeta'),
     reset: document.getElementById('hudResetProfileBtn'),
@@ -3698,9 +3807,11 @@ const hudGroups = {
     x: document.getElementById('hudProfile2XRange'),
     y: document.getElementById('hudProfile2YRange'),
     s: document.getElementById('hudProfile2ScaleRange'),
+    o: document.getElementById('hudProfile2OpacityRange'),
     xv: document.getElementById('hudProfile2XVal'),
     yv: document.getElementById('hudProfile2YVal'),
     sv: document.getElementById('hudProfile2ScaleVal'),
+    ov: document.getElementById('hudProfile2OpacityVal'),
     box: document.getElementById('hudBoxProfile2'),
     meta: document.getElementById('hudBoxProfile2Meta'),
     pos: (dx, dy, k) => {
@@ -3748,11 +3859,16 @@ function syncProfileLinkBtn() {
 
 function getHudLayout(forceRead = false) {
   if (!forceRead && !expLayoutTabCheck?.checked) return null;
-  const read = (g) => ({
-    dx: Number(g.x?.value) || 0,
-    dy: Number(g.y?.value) || 0,
-    scale: Math.max(0.5, Math.min(1.5, (Number(g.s?.value) || 100) / 100)),
-  });
+  const read = (g) => {
+    const opRaw = g.o ? Number(g.o.value) : 100;
+    const opacity = Number.isFinite(opRaw) ? Math.max(0, Math.min(1, opRaw / 100)) : 1;
+    return {
+      dx: Number(g.x?.value) || 0,
+      dy: Number(g.y?.value) || 0,
+      scale: Math.max(0.5, Math.min(1.5, (Number(g.s?.value) || 100) / 100)),
+      ...(g.o ? { opacity } : {}),
+    };
+  };
   return {
     board: read(hudGroups.board),
     scoreboard: read(hudGroups.scoreboard),
@@ -3780,9 +3896,12 @@ function updateHudUi() {
     const dx = Number(g.x?.value) || 0;
     const dy = Number(g.y?.value) || 0;
     const sc = g.s ? (Number(g.s.value) || 100) : 100;
+    const opRaw = g.o ? Number(g.o.value) : 100;
+    const op = Number.isFinite(opRaw) ? Math.max(0, Math.min(100, opRaw)) : 100;
     if (g.xv) g.xv.textContent = `${dx} px`;
     if (g.yv) g.yv.textContent = `${dy} px`;
     if (g.sv) g.sv.textContent = `${sc}%`;
+    if (g.ov) g.ov.textContent = `${op}%`;
     if (g.meta) g.meta.textContent = g.s ? `${dx}, ${dy} · ${sc}%` : `${dx}, ${dy}`;
     const k = sc / 100;
     const p = g.pos(dx, dy, k);
@@ -3792,6 +3911,7 @@ function updateHudUi() {
       g.box.style.top = `${p.cy * sy}px`;
       g.box.style.width = `${Math.max(40, p.w * sx)}px`;
       g.box.style.height = `${Math.max(20, p.h * sy)}px`;
+      g.box.style.opacity = g.o && profileCheck?.checked ? String(Math.max(0.12, op / 100)) : '';
     }
   }
   syncHudDisabledStates();
@@ -3829,6 +3949,7 @@ function loadHudLayout() {
         if (g.x && Number.isFinite(Number(item.dx))) g.x.value = String(Math.round(Number(item.dx)));
         if (g.y && Number.isFinite(Number(item.dy))) g.y.value = String(Math.round(Number(item.dy)));
         if (g.s && Number.isFinite(Number(item.scale))) g.s.value = String(Math.round(Number(item.scale) * 100));
+        if (g.o && Number.isFinite(Number(item.opacity))) g.o.value = String(Math.max(0, Math.min(100, Math.round(Number(item.opacity) * 100))));
       }
     }
   } catch { }
@@ -3843,10 +3964,11 @@ function resetHudGroup(key) {
   if (g.x) g.x.value = '0';
   if (g.y) g.y.value = '0';
   if (g.s) g.s.value = '100';
+  if (g.o) g.o.value = '100';
 }
 
 for (const [key, g] of Object.entries(hudGroups)) {
-  for (const el of [g.x, g.y, g.s]) {
+  for (const el of [g.x, g.y, g.s, g.o]) {
     el?.addEventListener('input', updateHudUi);
     el?.addEventListener('change', () => {
       updateHudUi();

@@ -502,6 +502,10 @@
               <input id="sirenCheck" type="checkbox" checked />
               <span>Block Out Alarm</span>
             </label>
+            <label id="oldAttackLabel" class="check hidden" title="Show classic Season 1 floating attack/cancel counter (e.g. 3 + 1)">
+              <input id="oldAttackCheck" type="checkbox" />
+              <span>Old Attack Style</span>
+            </label>
           </div>
 
         </section>
@@ -510,9 +514,8 @@
           <div class="card-head-row">
             <h2>TETR.IO+</h2>
             <div class="checks tp-enable">
-              <label class="check">
-                <input id="tpEnabledCheck" type="checkbox" checked />
-                <span>Enable</span>
+              <label class="check" title="Enable TETR.IO+">
+                <input id="tpEnabledCheck" type="checkbox" checked aria-label="Enable TETR.IO+" />
               </label>
             </div>
           </div>
@@ -673,9 +676,15 @@
               <input id="hudProfileYRange" type="range" min="-800" max="200" step="2" value="0" />
             </div>
           </div>
-          <div class="field">
-            <label for="hudProfileScaleRange">P1 Scale: <strong id="hudProfileScaleVal">100%</strong></label>
-            <input id="hudProfileScaleRange" type="range" min="50" max="150" step="1" value="100" />
+          <div class="two-col">
+            <div class="field">
+              <label for="hudProfileScaleRange">P1 Scale: <strong id="hudProfileScaleVal">100%</strong></label>
+              <input id="hudProfileScaleRange" type="range" min="50" max="150" step="1" value="100" />
+            </div>
+            <div class="field">
+              <label for="hudProfileOpacityRange">P1 Opacity: <strong id="hudProfileOpacityVal">100%</strong></label>
+              <input id="hudProfileOpacityRange" type="range" min="0" max="100" step="1" value="100" />
+            </div>
           </div>
           <div id="hudProfile2Controls" class="card-subhead">
             <div class="two-col">
@@ -688,9 +697,15 @@
                 <input id="hudProfile2YRange" type="range" min="-800" max="200" step="2" value="0" />
               </div>
             </div>
-            <div class="field">
-              <label for="hudProfile2ScaleRange">P2 Scale: <strong id="hudProfile2ScaleVal">100%</strong></label>
-              <input id="hudProfile2ScaleRange" type="range" min="50" max="150" step="1" value="100" />
+            <div class="two-col">
+              <div class="field">
+                <label for="hudProfile2ScaleRange">P2 Scale: <strong id="hudProfile2ScaleVal">100%</strong></label>
+                <input id="hudProfile2ScaleRange" type="range" min="50" max="150" step="1" value="100" />
+              </div>
+              <div class="field">
+                <label for="hudProfile2OpacityRange">P2 Opacity: <strong id="hudProfile2OpacityVal">100%</strong></label>
+                <input id="hudProfile2OpacityRange" type="range" min="0" max="100" step="1" value="100" />
+              </div>
             </div>
           </div>
         </section>
@@ -910,13 +925,15 @@
     </div>
   </div>
 
-  <div id="updateToast" class="update-toast hidden" role="status" aria-live="polite">
-    <div class="update-toast-text">
-      <strong id="updateToastTitle">Update available</strong>
-      <span id="updateToastSub">New version on GitHub</span>
+  <div id="toastStack" class="toast-stack" aria-live="polite">
+    <div id="updateToast" class="update-toast hidden" role="status">
+      <div class="update-toast-text">
+        <strong id="updateToastTitle">Update available</strong>
+        <span id="updateToastSub">New version on GitHub</span>
+      </div>
+      <button id="updateToastOpenBtn" type="button" class="btn btn-accent btn-sm">Download</button>
+      <button id="updateToastCloseBtn" type="button" class="icon-btn" title="Dismiss" aria-label="Dismiss">✕</button>
     </div>
-    <button id="updateToastOpenBtn" type="button" class="btn btn-accent btn-sm">Download</button>
-    <button id="updateToastCloseBtn" type="button" class="icon-btn" title="Dismiss" aria-label="Dismiss">✕</button>
   </div>
 
   <script src="app.js"></script>
