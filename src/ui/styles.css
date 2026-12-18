@@ -597,3 +597,5 @@ body.welcome-open .window-header > :not(.window-controls) { visibility: hidden; 
 #customBgField .input-row select { flex: 1; min-width: 0; }
 #customBgField #customBgRow { margin-top: 8px; }
 #customBgField #customBgRow input { flex: 1; min-width: 0; }
+#roundsChecklist { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 6px 8px; }
+#roundsChecklist .check { white-space: nowrap; }
