@@ -3,6 +3,381 @@
  * across TETR.IO updates even when minified variable names change.
  */
 
+/**
+ * Old Attack Style effects, ported from TETR.IO's 2020-21 client (6.x): its attack sparks (pixi-particles
+ * emitters following a spiral path, function "wn"/"kn" there) and the ultra streaks of the attack/cancel
+ * shouts and the spike splash ("nn"/"rn"/"on"), plus the white dust of a spike ("sn"). Emitters behave like
+ * pixi-particles 4 did (spawn timer, position lerp, shared start scale/speed). Old values were screen pixels
+ * at 1080p (board cell 34.875 px), so they're scaled to this board's cell size. This function is injected
+ * into tetrio.js as source text: it must not use anything from this file.
+ */
+function oldAttackFxFactory(getPixi, getFront, getRt, zs, getIc, xc) {
+  // PIXI is looked up on first use (this runs while tetrio.js is still loading)
+  let o = null;
+  const pixi = () => o || (o = getPixi());
+  const OLD_CELL = 34.875;
+  // Texture size correction for today's spark.png / flare.png (1 = matches the reference footage)
+  const TEX_FIX = { spark: 1, flare: 1 };
+  const textures = {};
+  const tex = (n) => textures[n] || (textures[n] = pixi().Texture.from(`/res/particles/${n}.png`));
+  const emitters = new Set();
+  const sparks = new Set();
+  const pool = [];
+  let layer = null;
+  let hooked = false;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+
+  function bezier(x1, y1, x2, y2) {
+    const bx = (t) => 3 * (1 - t) * (1 - t) * t * x1 + 3 * (1 - t) * t * t * x2 + t * t * t;
+    const by = (t) => 3 * (1 - t) * (1 - t) * t * y1 + 3 * (1 - t) * t * t * y2 + t * t * t;
+    return (x) => {
+      if (x <= 0) return 0;
+      if (x >= 1) return 1;
+      let lo = 0;
+      let hi = 1;
+      for (let i = 0; i < 30; i++) {
+        const m = (lo + hi) / 2;
+        if (bx(m) < x) lo = m;
+        else hi = m;
+      }
+      return by((lo + hi) / 2);
+    };
+  }
+  const SHAPE = bezier(1, 0.02, 0.75, 0.81);
+  const MOVE = bezier(0.02, 0.6, 0.89, 0.78);
+
+  function hsl(h, s, l) {
+    s /= 100;
+    l /= 100;
+    const k = (n) => (n + h / 30) % 12;
+    const a = s * Math.min(l, 1 - l);
+    const f = (n) => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1)))));
+    return (f(0) << 16) | (f(8) << 8) | f(4);
+  }
+
+  function getLayer() {
+    const front = getFront();
+    if (!front) return null;
+    if (!layer || layer.destroyed) layer = new (pixi().Container)();
+    if (layer.parent !== front) front.addChild(layer);
+    return layer;
+  }
+
+  function cellScale(game) {
+    return (zs(getIc().x) * game.hm.S()) / OLD_CELL;
+  }
+
+  function makeEmitter(c, x, y) {
+    return { c, x, y, px: x, py: y, prevOk: false, moved: false, timer: 0, life: -1, emit: false, ps: new Set(), sScale: c.scale.s, sSpeed: c.speed.s };
+  }
+  function play(e) {
+    e.emit = true;
+    e.life = e.c.el > 0 ? e.c.el : -1;
+    emitters.add(e);
+    hook();
+  }
+  function move(e, x, y) {
+    e.x = x;
+    e.y = y;
+    e.moved = true;
+  }
+
+  function alphaAt(c, l) {
+    const A = c.alpha;
+    if (!A.list) return A.s + (A.e - A.s) * l;
+    for (let i = 1; i < A.list.length; i++) {
+      const [v1, t1] = A.list[i];
+      const [v0, t0] = A.list[i - 1];
+      if (l <= t1) return v0 + ((v1 - v0) * (l - t0)) / (t1 - t0 || 1);
+    }
+    return A.list[A.list.length - 1][0];
+  }
+
+  function kill(p) {
+    const s = p.s;
+    s.visible = false;
+    if (s.parent) s.parent.removeChild(s);
+    pool.push(s);
+    p.e.ps.delete(p);
+  }
+
+  function pUpdate(p, dt) {
+    p.age += dt;
+    if (p.age >= p.life || p.age < 0) {
+      kill(p);
+      return -1;
+    }
+    const c = p.e.c;
+    const s = p.s;
+    const l = p.age / p.life;
+    s.alpha = Math.min(1, alphaAt(c, l) * p.am);
+    if (p.doScale) s.scale.set((p.e.sScale + (c.scale.e - p.e.sScale) * l) * p.sm * c.ks);
+    if (p.doMove) {
+      let dx;
+      let dy;
+      if (p.doSpeed) {
+        const sp = (p.e.sSpeed + (c.speed.e - p.e.sSpeed) * l) * p.spm * c.k;
+        const len = Math.hypot(p.vx, p.vy);
+        if (len > 0) {
+          p.vx = (p.vx / len) * sp;
+          p.vy = (p.vy / len) * sp;
+        }
+        dx = p.vx * dt;
+        dy = p.vy * dt;
+      } else if (p.doAcc) {
+        const ovx = p.vx;
+        const ovy = p.vy;
+        p.vx += c.acc[0] * c.k * dt;
+        p.vy += c.acc[1] * c.k * dt;
+        dx = ((ovx + p.vx) / 2) * dt;
+        dy = ((ovy + p.vy) / 2) * dt;
+      } else {
+        dx = p.vx * dt;
+        dy = p.vy * dt;
+      }
+      p.x += dx;
+      p.y += dy;
+      s.x = p.x;
+      s.y = p.y;
+    }
+    if (p.rs) {
+      p.rot += p.rs * dt;
+      s.rotation = p.rot;
+    } else if (p.doAcc) {
+      s.rotation = Math.atan2(p.vy, p.vx);
+    }
+    return l;
+  }
+
+  function spawn(e, x, y, life, age) {
+    const c = e.c;
+    const L = getLayer();
+    if (!L) return;
+    const s = pool.pop() || new (pixi().Sprite)();
+    s.texture = tex(c.t);
+    s.anchor.set(0.5);
+    s.blendMode = c.blend === 'screen' ? pixi().BLEND_MODES.SCREEN : pixi().BLEND_MODES.NORMAL;
+    s.tint = c.tint;
+    s.visible = true;
+    const p = {
+      s,
+      e,
+      life,
+      age: 0,
+      spm: c.speed.min < 1 ? rnd(c.speed.min, 1) : 1,
+      sm: c.scale.min < 1 ? rnd(c.scale.min, 1) : 1,
+      am: c.alpha.min < 1 ? rnd(c.alpha.min, 1) : 1,
+    };
+    const rot = ((c.rot[0] === c.rot[1] ? c.rot[0] : rnd(c.rot[0], c.rot[1])) * Math.PI) / 180;
+    p.x = x;
+    p.y = y;
+    if (c.rect) {
+      p.x += c.rect[0] + Math.random() * c.rect[2];
+      p.y += c.rect[1] + Math.random() * c.rect[3];
+    }
+    p.rs = c.rs ? (rnd(c.rs[0], c.rs[1]) * Math.PI) / 180 : 0;
+    p.rot = rot;
+    p.doAcc = Boolean(c.acc && (c.acc[0] || c.acc[1]));
+    // pixi-particles drops the speed curve when there is an acceleration
+    p.doSpeed = !p.doAcc && c.speed.s !== c.speed.e;
+    p.doScale = c.scale.s !== c.scale.e;
+    p.doMove = p.doSpeed || e.sSpeed !== 0 || p.doAcc;
+    const sp = e.sSpeed * p.spm * c.k;
+    p.vx = Math.cos(rot) * sp;
+    p.vy = Math.sin(rot) * sp;
+    s.rotation = rot;
+    s.x = p.x;
+    s.y = p.y;
+    s.alpha = alphaAt(c, 0) * p.am;
+    s.scale.set(e.sScale * c.ks);
+    L.addChild(s);
+    e.ps.add(p);
+    pUpdate(p, age);
+  }
+
+  function eUpdate(e, dt) {
+    for (const p of e.ps) pUpdate(p, dt);
+    const c = e.c;
+    const prevX = e.px;
+    const prevY = e.py;
+    const curX = e.x;
+    const curY = e.y;
+    if (e.emit) {
+      e.timer -= dt < 0 ? 0 : dt;
+      while (e.timer <= 0) {
+        if (e.life > 0) {
+          e.life -= c.freq;
+          if (e.life <= 0) {
+            e.timer = 0;
+            e.life = 0;
+            e.emit = false;
+            break;
+          }
+        }
+        if (e.ps.size >= c.max) {
+          e.timer += c.freq;
+          continue;
+        }
+        const life = c.life[0] === c.life[1] ? c.life[0] : rnd(c.life[0], c.life[1]);
+        if (-e.timer < life) {
+          let ex = curX;
+          let ey = curY;
+          if (e.prevOk && e.moved && dt > 0) {
+            const l = 1 + e.timer / dt;
+            ex = (curX - prevX) * l + prevX;
+            ey = (curY - prevY) * l + prevY;
+          }
+          const n = Math.min(c.wave || 1, c.max - e.ps.size);
+          for (let i = 0; i < n; i++) spawn(e, ex, ey, life, -e.timer);
+        }
+        e.timer += c.freq;
+      }
+    }
+    if (e.moved) {
+      e.px = curX;
+      e.py = curY;
+      e.prevOk = true;
+      e.moved = false;
+    }
+    if (!e.emit && e.ps.size === 0) emitters.delete(e);
+  }
+
+  function tick(d) {
+    if (!sparks.size && !emitters.size) return;
+    // Spark paths first, then the emitters (the old client's ticker order)
+    for (const a of sparks) {
+      a.et += d;
+      if (a.et > a.T) {
+        if (a.im) play(a.im);
+        sparks.delete(a);
+        continue;
+      }
+      const q = a.et / a.T;
+      const mv = MOVE(q);
+      const sh = SHAPE(q);
+      const ang = a.p * a.et;
+      const sx = a.x1 + a.a1 * Math.cos(ang);
+      const sy = a.y1 + a.a1 * Math.sin(ang);
+      const ex = a.x2 + a.a2 * Math.cos(ang);
+      const ey = a.y2 + a.a2 * Math.sin(ang);
+      const X = sx + (ex - sx) * mv;
+      const Y = sy + (ey - sy) * mv;
+      move(a.h, X, Y);
+      a.h.sSpeed = 25 * a.s1 + 25 * (a.s2 - a.s1) * sh;
+      a.h.sScale = 1 + 0.1 * a.s1 + 0.1 * (a.s2 - a.s1) * sh;
+      move(a.f, X, Y);
+      a.f.sScale = a.h.sScale;
+      if (a.im) move(a.im, X, Y);
+    }
+    const dt = d / 60;
+    for (const e of emitters) eUpdate(e, dt);
+  }
+
+  function hook() {
+    if (hooked) return;
+    hooked = true;
+    pixi().Ticker.shared.add(tick);
+  }
+
+  // Old "wn": one spark (s1/s2 = size at start/end, T = travel frames, a1/a2 = orbit radius around the
+  // start/end points, p = orbit speed in rad/frame)
+  function spark(x1, y1, x2, y2, s1, s2, T, col, a1, a2, p, impact, simple, k) {
+    const g = getRt().video.graphics;
+    if (g === 'minimal') return;
+    if (g !== 'medium' && g !== 'high' && g !== 'ultra') simple = true;
+    T = Math.max(1, T);
+    const h = makeEmitter({ t: 'spark', blend: 'screen', tint: col, alpha: { s: 1, e: 0, min: 0.6 }, scale: { s: 1 + 0.1 * s1, e: 0.5 + 0.05 * s2, min: 0.6 }, speed: { s: 25 * s1, e: 10, min: 0.2 }, rot: [0, 360], life: [0.1, 0.2], freq: simple ? 0.1 : 0.0085, el: T / 60, max: 100, k, ks: k * TEX_FIX.spark }, x1, y1);
+    const f = makeEmitter({ t: 'flare', blend: 'screen', tint: col, alpha: { s: 1, e: 0, min: 0.9 }, scale: { s: 1 + 0.1 * s1, e: 0.3, min: 0.8 }, speed: { s: 0, e: 0, min: 1 }, rot: [-2, 2], life: [0.01, 0.01], freq: 0.002, el: T / 60, max: 100, k, ks: k * TEX_FIX.flare }, x1, y1);
+    let im = null;
+    if (impact && !simple) {
+      im = makeEmitter({ t: 'spark', blend: 'screen', tint: col, alpha: { s: 1, e: 0, min: 0.8 }, scale: { s: 2 + 0.2 * s2, e: 1 + 0.1 * s2, min: 0.6 }, speed: { s: 150 + 40 * s2, e: 0, min: 0.5 }, rot: [0, 360], life: [0.1, 0.4], freq: 0.001, el: 0.05, max: 30, wave: Math.min(30, 4 + 2 * s2), k, ks: k * TEX_FIX.spark }, x2 + a2 * Math.cos(p * T), y2 + a2 * Math.sin(p * T));
+    }
+    sparks.add({ h, f, im, x1, y1, x2, y2, s1, s2, a1, a2, p, T, et: 0 });
+    play(h);
+    play(f);
+  }
+
+  // Old "nn" (bokeh) / "rn" (ricegrain) / "on" (ricegrain, flat scale) streak emitters
+  function streak(t, x, y, col, s, n, mn, w, h, l, c0, c1, p, m, u, g, acc, f, life, flat, k) {
+    const P = getRt().video.particles || 0.6;
+    const tn = (v) => v * (2.2 - Math.max(0, 2.2 * (1 - P)));
+    play(makeEmitter({ t, blend: 'screen', tint: col, alpha: { list: [[0, 0], [l, 0.2], [0, 1]], min: 1 }, scale: { s: tn(n), e: flat ? tn(n) : 0.999 * tn(n), min: mn }, speed: { s: m, e: u, min: f }, acc: [0, m * acc], rot: [c0, c1], rs: [0, p], life, freq: 0.05 / s / P, el: g, max: 500, rect: [(-w * k) / 2, (-h * k) / 2, w * k, h * k], k, ks: k }, x, y));
+  }
+
+  const Q = 1.1625; // the old client's resolution scale at 1080p (its "Qt" values)
+  const SHOUTS = {
+    offence: (x, y, k) => {
+      for (const [dir, a0, a1] of [[-1, 175, 185], [1, -5, 5]]) {
+        streak('bokeh', x, y, 0xffc600, 1, 1.5, 0.5, 0, 10 * Q, 0.02, a0, a1, 0, 200, 50, 0.2, 0, 0.1, [0.8, 2.5], false, k);
+        streak('ricegrain', x, y, 0xffc600, 1, 1.5, 0.5, 0, 10 * Q, 0.02, a0, a1, 0, 200, 50, 0.2, 0, 0.1, [0.8, 2.5], false, k);
+        streak('ricegrain', x + dir * 20 * k, y, 0xffc600, 1.5, 0.18, 0.14, 0, 10 * Q, 0.5, a0, a1, 0, 200, 50, 0.1, 0, 0.9, [0.35, 1], true, k);
+      }
+    },
+    defense: (x, y, k) => {
+      for (const [dir, a0, a1] of [[-1, 265, 275], [1, 85, 95]]) {
+        streak('bokeh', x, y, 0x4ab2d0, 1, 1.5, 0.5, 0, 10 * Q, 0.02, a0, a1, 0, 200, 50, 0.2, 0, 0.1, [0.8, 2.5], false, k);
+        streak('ricegrain', x, y, 0x4ab2d0, 1, 1.5, 0.5, 0, 10 * Q, 0.02, a0, a1, 0, 200, 50, 0.2, 0, 0.1, [0.8, 2.5], false, k);
+        streak('ricegrain', x, y + dir * 20 * k, 0x4ab2d0, 1.5, 0.18, 0.14, 0, 10 * Q, 0.5, a0, a1, 0, 200, 50, 0.1, 0, 0.9, [0.35, 1], true, k);
+      }
+    },
+    spike: (x, y, k) => {
+      streak('bokeh', x, y, 0xffff00, 3, 1.5, 0.5, 0, 40 * Q, 0.02, 175, 185, 0, 300, 150, 0.5, 0, 0.1, [0.8, 2.5], false, k);
+      streak('ricegrain', x, y, 0xffff00, 3, 1.5, 0.5, 0, 40 * Q, 0.02, 175, 185, 0, 300, 150, 0.5, 0, 0.1, [0.8, 2.5], false, k);
+      streak('ricegrain', x, y, 0xffff00, 1, 0.18, 0.14, 0, 80 * Q, 0.8, 179, 181, 0, 300, 250, 0.5, 0, 0.9, [0.35, 1], true, k);
+    },
+  };
+
+  return {
+    // Outgoing attack (TETR.IO's own beam is skipped when this returns true). The old client drew the
+    // match from the player's point of view: the left board is "you". Your attacks fly out as up to 8 small
+    // sparks; the opponent's attacks arrive on your board as one spark that grows with the attack.
+    attack(E, S, N, O, I) {
+      if (!getFront() || !I || !I.pos) return false;
+      const Ic = getIc();
+      const k = cellScale(E);
+      const T = S.setoptions.garbagespeed / (E.lm.H.playbackSpeed || 1);
+      const col = hsl(360 * Math.random(), 100, 80);
+      const me = xc(E.hm.H.stackobj, zs(Ic.x * E.Wh), zs(Ic.x * E.Hh), E.hm.H.holderstate.cos);
+      if (me.x <= I.pos.x) {
+        for (let i = 0; i < Math.min(8, N); i++) {
+          spark(O.x, O.y, I.pos.x, I.pos.y, 4, 2, T, col, (10 + 30 * Math.random()) * k, (20 + 60 * Math.random()) * k, N * (0.2 * Math.random() - 0.1), true, false, k);
+        }
+      } else {
+        spark(me.x, me.y, I.pos.x, I.pos.y, Math.min(40, 2 * N), Math.min(40, 4 * N), T, col, (5 + 15 * Math.random()) * k, (10 + 30 * Math.random()) * k, N * (0.1 * Math.random() - 0.05), true, false, k);
+      }
+      return true;
+    },
+    // Streaks of an attack/cancel number or the spike splash (ultra only), at the text's centre
+    shout(kind, x, y, k) {
+      if (getRt().video.graphics !== 'ultra' || !SHOUTS[kind]) return;
+      SHOUTS[kind](x, y, k);
+    },
+    spikeUltra(E) {
+      if (getRt().video.graphics !== 'ultra') return;
+      const txt = E.hm.H.board.fx('spike')?.text;
+      if (!txt || txt.destroyed) return;
+      const b = txt.getBounds();
+      const k = cellScale(E);
+      const left = xc(E.hm.H.stackobj, 0, 0, E.hm.S()).x;
+      SHOUTS.spike(left - 25 * k, b.y + b.height / 2, k);
+    },
+    // White dust rising over the whole board for 2 s on every spike hit (old "sn")
+    spikeDust(E) {
+      const g = getRt().video.graphics;
+      if (g !== 'high' && g !== 'ultra') return;
+      const Ic = getIc();
+      const k = cellScale(E);
+      const cell = zs(Ic.x) * E.hm.S();
+      const c = xc(E.hm.H.stackobj, zs(Ic.x * E.Wh), zs(Ic.x * (E.Hh + 1)), E.hm.S());
+      const P = getRt().video.particles || 0.6;
+      const tn = (v) => v * (2.2 - Math.max(0, 2.2 * (1 - P)));
+      const w = cell * 2 * E.Wh;
+      const h = cell * 2 * E.Hh;
+      play(makeEmitter({ t: 'particle', blend: 'normal', tint: 0xffffff, alpha: { s: 1, e: 0, min: 1 }, scale: { s: tn(0.08), e: tn(0.01), min: 1 }, speed: { s: 50, e: 200, min: 1 }, acc: [0, 50], rot: [250, 290], rs: [0, 0], life: [0.2, 0.8], freq: 0.005 / P, el: 2, max: 500, rect: [-w / 2, -h / 2, w, h], k, ks: k }, c.x, c.y));
+    },
+  };
+}
+
 function patchTetrioClient(source, { appearance = null, graphicsPreset = null, videoOverrides: extraVideo = null } = {}) {
   function replaceOne(pattern, replacer, label) {
     const matches = [...source.matchAll(new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : pattern.flags + 'g'))];
@@ -379,6 +754,10 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     const pdKey = 'tp.generic.ns.popup_defense=class extends Qc{';
     const pdIdx = source.indexOf(pdKey);
     if (pdIdx >= 0) {
+      // The old client's attack/cancel shouts: SCREEN-blended numbers with a dim SCREEN "shadow" copy that
+      // grows (and, for attack, sinks), the old keyframes and easing, and on Ultra the old streak particles.
+      // Size, colours, spacing and position stay as tuned against the reference footage. y offsets are the
+      // old pivot keyframes turned into movement of the number's centre (old units x1.14 for this size).
       const oldAtkClass =
         `tp.generic.ns.old_attack=class extends Qc{` +
         `create(d,off,t={}){` +
@@ -389,16 +768,22 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         `const px=zs(Ic.x*(t.x??this.parent.ctx.Wh));` +
         `const py=zs(Ic.x*(Math.min((t.top??t.y??20)-.5,39)-(this.parent.ctx.B-.5)));` +
         `const parts=[];` +
-        `if(d>0)parts.push({t:String(d),c:3841227,s:1,pop:!1});` +
-        `if(d>0&&off>0)parts.push({t:"+",c:11842740,s:.6,pop:!1});` +
-        `if(off>0)parts.push({t:String(off),c:16301056,s:1,pop:!0});` +
+        `if(d>0)parts.push({t:String(d),c:3841227,s:1,k:"defense"});` +
+        `if(d>0&&off>0)parts.push({t:"+",c:11842740,s:.6,k:"plus"});` +
+        `if(off>0)parts.push({t:String(off),c:16301056,s:1,k:"offence"});` +
         `const c=new o.Container;` +
         `const fSize=zs(Ic.x*1.9);` +
         `const gap=zs(Ic.x*.42);` +
+        `const flat="minimal"===rt.video.graphics;` +
         `let curX=0;const items=[];` +
         `for(const p of parts){` +
-        `const txt=new m.Text(p.t,{font:sc.get("hun"),rasterize:"minimal"===rt.video.graphics,fontSize:Math.round(fSize*p.s),weight:700,tint:p.c,anchor:[.5,.5]});` +
-        `const w=txt.width;txt.x=curX+w/2;txt.y="+"===p.t?-zs(Ic.x*.06):0;txt.scale.set(p.pop?.7:.5);txt.alpha=1;c.addChild(txt);items.push({txt,pop:p.pop});` +
+        `const fo={font:sc.get("hun"),rasterize:flat,fontSize:Math.round(fSize*p.s),weight:700,anchor:[.5,.5]};` +
+        `const txt=new m.Text(p.t,{...fo,tint:p.c});` +
+        `const w=txt.width;const by="+"===p.t?-Ic.x*.06:0;` +
+        `let sh=null;` +
+        `if("plus"!==p.k&&!flat){sh=new m.Text(p.t,{...fo,tint:"offence"===p.k?2432256:2375761});sh.blendMode=o.BLEND_MODES.SCREEN;sh.alpha=.8;sh.x=curX+w/2;sh.y=zs(by);c.addChild(sh);}` +
+        `txt.blendMode=o.BLEND_MODES.SCREEN;txt.x=curX+w/2;txt.y=zs(by);txt.alpha=flat?1:0;c.addChild(txt);` +
+        `items.push({txt,sh,k:p.k,by});` +
         `curX+=w+gap;` +
         `}` +
         `c.pivot.x=Math.max(0,(curX-gap)/2);` +
@@ -406,14 +791,39 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         `this.parent.H.holder.addChild(c);` +
         `this.activeContainers.add(c);` +
         `const kill=()=>{this.activeContainers?.delete(c);try{c.destroy({children:!0})}catch{}};` +
-        `const growAnim={0:{"scale.x":.5,"scale.y":.5,alpha:1,weight:650},.015:{"scale.x":1,"scale.y":1,alpha:1,weight:700},1:{"scale.x":.9,"scale.y":.9,alpha:0,weight:0}};` +
-        `const popAnim={0:{"scale.x":.7,"scale.y":.7,alpha:1,weight:700},.03:{"scale.x":1.4,"scale.y":1.4,alpha:1,weight:700},.08:{"scale.x":1.15,"scale.y":1.15,alpha:1,weight:700},.2:{"scale.x":1,"scale.y":1,alpha:1,weight:700},1:{"scale.x":.9,"scale.y":.9,alpha:0,weight:0}};` +
-        `if("minimal"!==rt.video.graphics){items.forEach(({txt,pop},i)=>{Tc.animate(txt,pop?popAnim:growAnim,2.0,a(.25,.1,.25,1),0===i?kill:void 0);});}` +
-        `else{items.forEach(({txt})=>{txt.scale.set(1);txt.alpha=1;});setTimeout(kill,750);}` +
+        `if(flat){setTimeout(kill,750);return}` +
+        `const ease=a(.1,.38,0,.88);` +
+        `const Y=(b,v)=>b+1.14*v+"r";` +
+        `const S=(s,y,al,wt)=>({"scale.x":s,"scale.y":s,y,alpha:al,weight:wt});` +
+        `items.forEach(({txt,sh,k,by},i)=>{` +
+        `const main="offence"===k?{0:S(.8,Y(by,12),0,650),.1:S(1.5,Y(by,-2),1,700),.6:S(1,Y(by,0),.95,700),1:S(.9,Y(by,1.3),0,0)}:{0:S(1.4,Y(by,-2),0,650),.1:S(.9,Y(by,1.3),1,700),.6:S(1,Y(by,0),.95,700),1:S(1.1,Y(by,-1.8),0,0)};` +
+        `Tc.animate(txt,main,2,ease,0===i?kill:void 0);` +
+        `if(sh)Tc.animate(sh,"offence"===k?{0:S(1,Y(by,0),.8,560),.6:S(2.2,Y(by,29),.5,350),1:S(3,Y(by,70),0,0)}:{0:S(.9,Y(by,1.3),.8,560),.6:S(1.6,Y(by,0),.5,350),1:S(.9,Y(by,1.3),0,0)},1,ease);` +
+        `});` +
+        `if("ultra"===rt.video.graphics&&window.__trdrOldFX){const kk=zs(Ic.x)*this.parent.ctx.hm.S()/34.875;items.forEach(({txt,k})=>{if("plus"===k)return;const g=txt.getGlobalPosition(new o.Point,!1);window.__trdrOldFX.shout(k,g.x,g.y,kk)})}` +
         `}` +
         `delete(){if(this.activeContainers){for(const c of this.activeContainers)try{c.destroy({children:!0})}catch{}this.activeContainers.clear();}}` +
         `},`;
       source = source.slice(0, pdIdx) + oldAtkClass + source.slice(pdIdx);
+    }
+    // Old Attack Style: the old client's attack sparks (oldAttackFxFactory above) instead of the beam line
+    {
+      const vlKey = 'const Vl=(()=>{';
+      const outPat = /Vl\.create\(\{pointA:\[(\w+)\.x,\1\.y\],pointB:\[(\w+)\.pos\.x\+\(Math\.random\(\)-\.5\)\*\(\2\.scale\*zs\(Ic\.x\*(\w+)\.Wh\)\),\2\.pos\.y\+\(Math\.random\(\)-\.5\)\*\(\2\.scale\*zs\(Ic\.x\*\3\.Hh\)\)\],duration:(\w+)\.setoptions\.garbagespeed\/\(\3\.lm\.H\.playbackSpeed\|\|1\)\/60,intensity:(\w+)\*\3\.hm\.H\.holderstate\.cos,layer:\3\.hm\.IsFullMode\(\)\?"front":"sub"\}\)/g;
+      const outFound = [...source.matchAll(outPat)];
+      if (source.split(vlKey).length === 2 && outFound.length === 1) {
+        const [all, pt, tgt, game, gsm, lines] = outFound[0];
+        source =
+          source.slice(0, outFound[0].index) +
+          `(window.__trdrOldAttackStyle&&window.__trdrOldFX&&window.__trdrOldFX.attack(${game},${gsm},${lines},${pt},${tgt})||${all})` +
+          source.slice(outFound[0].index + all.length);
+        source = source.replace(
+          vlKey,
+          () => `window.__trdrOldFX=(${oldAttackFxFactory.toString()})(()=>o,()=>Hl,()=>rt,(v)=>zs(v),()=>Ic,(...v)=>xc(...v));${vlKey}`
+        );
+      } else {
+        console.warn('[client-patcher] old_attack_sparks: pattern not found');
+      }
     }
     const bounceKey = 'case"bounce":Tc.animate(';
     const bounceIdx = source.indexOf(bounceKey);
@@ -433,8 +843,13 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     const atkPat = /!(\w+)\.c\.IsServer\(\)&&\((\w+)\.lastoffensive\.defense&&\1\.hm\.H\.board\.fx\("popup_defense"\)\.create\(\2\.lastoffensive\.defense,\{x:\2\.lastoffensive\.x,y:\2\.lastoffensive\.y,evasive:\1\.iom\.IsLocal\(\)\}\),\2\.lastoffensive\.offence\)\)\{([\s\S]*?)\1\.hm\.H\.board\.fx\("popup_offence"\)\.create\(\2\.spike\.count,\{x:\2\.lastoffensive\.x,y:\2\.lastoffensive\.y,evasive:\1\.iom\.IsLocal\(\)\}\)\}/g;
     const found = [...source.matchAll(atkPat)];
     if (found.length === 1) {
-      const [all, eVar, tVar, inner] = found[0];
-      const cleanRep = `!${eVar}.c.IsServer()&&(window.__trdrOldAttackStyle?((${tVar}.lastoffensive.defense||${tVar}.lastoffensive.offence)&&(${eVar}.hm.H.board.fx("old_attack")?.create(${tVar}.lastoffensive.defense||0,${tVar}.lastoffensive.offence||0,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,top:${tVar}.lastoffensive.top})),${tVar}.lastoffensive.offence):(${tVar}.lastoffensive.defense&&${eVar}.hm.H.board.fx("popup_defense").create(${tVar}.lastoffensive.defense,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}),${tVar}.lastoffensive.offence))){${inner}(window.__trdrOldAttackStyle?(${tVar}.spike.count>=10&&${eVar}.hm.H.board.fx("spike")?.create(${tVar}.spike.count+" \\fb3SPIKE")):${eVar}.hm.H.board.fx("popup_offence").create(${tVar}.spike.count,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}))}`;
+      const [all, eVar, tVar] = found[0];
+      // Old Attack Style spike: the old white dust over the board instead of today's star burst
+      const inner = found[0][3].replace(
+        /Rl\.play\("spike_flair",\{x:(\w+)\.x,y:\1\.y,w:(\w+)\.W\*\2\.hm\.S\(\),h:\2\.H\*\2\.hm\.S\(\)\}\)/,
+        (m) => `(window.__trdrOldAttackStyle&&window.__trdrOldFX?window.__trdrOldFX.spikeDust(${eVar}):${m})`
+      );
+      const cleanRep = `!${eVar}.c.IsServer()&&(window.__trdrOldAttackStyle?((${tVar}.lastoffensive.defense||${tVar}.lastoffensive.offence)&&(${eVar}.hm.H.board.fx("old_attack")?.create(${tVar}.lastoffensive.defense||0,${tVar}.lastoffensive.offence||0,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,top:${tVar}.lastoffensive.top})),${tVar}.lastoffensive.offence):(${tVar}.lastoffensive.defense&&${eVar}.hm.H.board.fx("popup_defense").create(${tVar}.lastoffensive.defense,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}),${tVar}.lastoffensive.offence))){${inner}(window.__trdrOldAttackStyle?(${tVar}.spike.count>=10&&(${eVar}.hm.H.board.fx("spike")?.create(${tVar}.spike.count+" \\fb3SPIKE"),window.__trdrOldFX?.spikeUltra(${eVar}))):${eVar}.hm.H.board.fx("popup_offence").create(${tVar}.spike.count,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}))}`;
       source = source.slice(0, found[0].index) + cleanRep + source.slice(found[0].index + all.length);
     }
     // Old Attack Style sits above the TOP cleared line (TETR.IO's own popups use the middle one)
