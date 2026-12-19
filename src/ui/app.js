@@ -656,6 +656,22 @@ const rangeBindings = [
 ];
 
 const ENGINE_STORAGE_KEY = 'engineConfig';
+
+// Customize toggles locked by the loaded replay (Pro Mode, Big B2B Counter) show the value they have while
+// locked (off). The user's own choice is kept in data-pref and comes back when the toggle unlocks.
+function setCheckLock(el, locked, lockedValue = false) {
+  if (!el) return;
+  if (locked) {
+    if (el.dataset.pref === undefined) el.dataset.pref = el.checked ? '1' : '0';
+    el.checked = lockedValue;
+    el.disabled = true;
+  } else {
+    if (el.dataset.pref !== undefined) el.checked = el.dataset.pref === '1';
+    delete el.dataset.pref;
+    el.disabled = false;
+  }
+}
+const checkPref = (el) => (el.disabled && el.dataset.pref !== undefined ? el.dataset.pref === '1' : el.checked);
 const engineValueControls = [
   ['graphics', graphicsSelect],
   ['bgOpacity', bgOpacityRange],
@@ -906,7 +922,7 @@ function saveEngineConfig() {
     for (const [key, el] of engineValueControls) data[key] = el.value;
     // don't let the Quick Play value replace the user's saved Background Opacity
     if (qpBgActive && bgOpacityBeforeQp !== null) data.bgOpacity = bgOpacityBeforeQp;
-    for (const [key, el] of engineCheckControls) data[key] = el.checked;
+    for (const [key, el] of engineCheckControls) data[key] = checkPref(el);
     data.customBgmList = customBgmList;
     localStorage.setItem(ENGINE_STORAGE_KEY, JSON.stringify(data));
   } catch { }
@@ -947,7 +963,9 @@ function loadEngineConfig() {
       }
     }
     for (const [key, el] of engineCheckControls) {
-      if (typeof data[key] === 'boolean') el.checked = data[key];
+      if (typeof data[key] !== 'boolean') continue;
+      if (el.disabled && el.dataset.pref !== undefined) el.dataset.pref = data[key] ? '1' : '0';
+      else el.checked = data[key];
     }
     // settings from before Background Music: a chosen file means Custom
     if (data.bgmMode === undefined && String(data.customBgm || '').trim()) bgmModeSelect.value = 'custom';
@@ -988,6 +1006,9 @@ for (const [, el] of [
 }
 
 loadEngineConfig();
+// no replay loaded yet: both start locked (off)
+setCheckLock(proCheck, true);
+setCheckLock(bigB2bCheck, true);
 
 // Customize presets: named snapshots of every Customize setting (the same data as the saved engineConfig).
 // Stored in localStorage 'enginePresets' as [{ name, data, savedAt }].
@@ -1316,11 +1337,13 @@ resetEngineBtn.addEventListener('click', () => {
   actionTextSelect.value = 'all';
   colorShadowCheck.checked = false;
   proCheck.checked = false;
+  if (proCheck.disabled) proCheck.dataset.pref = '0';
   fireCheck.checked = true;
   spinCheck.checked = true;
   sirenCheck.checked = true;
   if (oldAttackCheck) oldAttackCheck.checked = false;
   bigB2bCheck.checked = false;
+  if (bigB2bCheck.disabled) bigB2bCheck.dataset.pref = '0';
   customBgInput.value = '';
   bgModeSelect.value = 'default';
   bgNumberInput.value = '';
@@ -1668,13 +1691,13 @@ async function loadReplayFile(filePath, outputDirFromPath = null, { recent = tru
     replayMeta.classList.remove('hidden');
     setupSidesSelect(info);
     // Big B2B Counter only matters for Season 1 rules (B2B chaining, no surge)
-    bigB2bCheck.disabled = !info.season1;
+    setCheckLock(bigB2bCheck, !info.season1);
     currentReplayIsSeason1 = Boolean(info.season1);
     bigB2bEggStep = 0;
     bigB2bWasOff = !bigB2bCheck.checked;
     // Pro Mode is a 40L / Blitz option in TETR.IO
     const proMode = String(info.mode || '').toLowerCase();
-    proCheck.disabled = proMode !== '40l' && proMode !== 'blitz';
+    setCheckLock(proCheck, proMode !== '40l' && proMode !== 'blitz');
     hudPreview2P = !info.singleplayer;
     if (hudModeBtn) hudModeBtn.textContent = hudPreview2P ? 'Preview: 2P Versus' : 'Preview: 1P Solo';
     updateHudUi();
