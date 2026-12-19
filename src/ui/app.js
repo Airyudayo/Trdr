@@ -541,6 +541,25 @@ const bigB2bCheck = document.getElementById('bigB2bCheck');
 const customBgInput = document.getElementById('customBgInput');
 const customBgmInput = document.getElementById('customBgmInput');
 const customBgField = document.getElementById('customBgField');
+const bgModeSelect = document.getElementById('bgModeSelect');
+const bgNumberInput = document.getElementById('bgNumberInput');
+const customBgRow = document.getElementById('customBgRow');
+const tetrioBgRow = document.getElementById('tetrioBgRow');
+const TETRIO_BG_COUNT = 35;
+const tetrioBgUrl = (n) => `https://tetr.io/res/bg/${n}.jpg`;
+// Background: default (random) / tetrio (bgNumber, picked in a popup) / custom (file or URL)
+function syncBgUi() {
+  const n = Number(bgNumberInput.value);
+  const tOpt = bgModeSelect.querySelector('option[value="tetrio"]');
+  if (tOpt) tOpt.textContent = n ? `TETR.IO Background (${n})` : 'TETR.IO Background';
+  customBgRow.classList.toggle('hidden', bgModeSelect.value !== 'custom');
+  tetrioBgRow.classList.toggle('hidden', bgModeSelect.value !== 'tetrio');
+}
+function effectiveCustomBg() {
+  if (bgModeSelect.value === 'tetrio') return Number(bgNumberInput.value) ? tetrioBgUrl(Number(bgNumberInput.value)) : '';
+  if (bgModeSelect.value === 'custom') return customBgInput.value.trim();
+  return '';
+}
 const bgmGroup = document.getElementById('bgmGroup');
 const bgmModeSelect = document.getElementById('bgmModeSelect');
 const bgmTrackField = document.getElementById('bgmTrackField');
@@ -637,6 +656,22 @@ const rangeBindings = [
 ];
 
 const ENGINE_STORAGE_KEY = 'engineConfig';
+
+// Customize toggles locked by the loaded replay (Pro Mode, Big B2B Counter) show the value they have while
+// locked (off). The user's own choice is kept in data-pref and comes back when the toggle unlocks.
+function setCheckLock(el, locked, lockedValue = false) {
+  if (!el) return;
+  if (locked) {
+    if (el.dataset.pref === undefined) el.dataset.pref = el.checked ? '1' : '0';
+    el.checked = lockedValue;
+    el.disabled = true;
+  } else {
+    if (el.dataset.pref !== undefined) el.checked = el.dataset.pref === '1';
+    delete el.dataset.pref;
+    el.disabled = false;
+  }
+}
+const checkPref = (el) => (el.disabled && el.dataset.pref !== undefined ? el.dataset.pref === '1' : el.checked);
 const engineValueControls = [
   ['graphics', graphicsSelect],
   ['bgOpacity', bgOpacityRange],
@@ -656,6 +691,8 @@ const engineValueControls = [
   ['stereo', stereoRange],
   ['actionText', actionTextSelect],
   ['customBg', customBgInput],
+  ['bgMode', bgModeSelect],
+  ['bgNumber', bgNumberInput],
   ['customBgm', customBgmInput],
   ['bgmMode', bgmModeSelect],
   ['bgmTrack', bgmTrackSelect],
@@ -885,7 +922,7 @@ function saveEngineConfig() {
     for (const [key, el] of engineValueControls) data[key] = el.value;
     // don't let the Quick Play value replace the user's saved Background Opacity
     if (qpBgActive && bgOpacityBeforeQp !== null) data.bgOpacity = bgOpacityBeforeQp;
-    for (const [key, el] of engineCheckControls) data[key] = el.checked;
+    for (const [key, el] of engineCheckControls) data[key] = checkPref(el);
     data.customBgmList = customBgmList;
     localStorage.setItem(ENGINE_STORAGE_KEY, JSON.stringify(data));
   } catch { }
@@ -905,6 +942,11 @@ function loadEngineConfig() {
           el.value = legacy[data[key]] || String(data[key]);
         } else if (key === 'bgmMode') {
           el.value = ['default', 'calm', 'battle', 'blitz', 'custom'].includes(data[key]) ? data[key] : 'default';
+        } else if (key === 'bgMode') {
+          el.value = ['default', 'tetrio', 'custom'].includes(data[key]) ? data[key] : 'default';
+        } else if (key === 'bgNumber') {
+          const n = Math.round(Number(data[key]));
+          el.value = n >= 1 && n <= TETRIO_BG_COUNT ? String(n) : '';
         } else if (key === 'bgmTrack') {
           fillBgmTracks(bgmModeSelect.value, String(data[key]));
         } else if (key === 'shakiness') {
@@ -921,10 +963,16 @@ function loadEngineConfig() {
       }
     }
     for (const [key, el] of engineCheckControls) {
-      if (typeof data[key] === 'boolean') el.checked = data[key];
+      if (typeof data[key] !== 'boolean') continue;
+      if (el.disabled && el.dataset.pref !== undefined) el.dataset.pref = data[key] ? '1' : '0';
+      else el.checked = data[key];
     }
     // settings from before Background Music: a chosen file means Custom
     if (data.bgmMode === undefined && String(data.customBgm || '').trim()) bgmModeSelect.value = 'custom';
+    // settings from before the Background choice: a chosen image means Custom
+    if (data.bgMode === undefined) bgModeSelect.value = String(data.customBg || '').trim() ? 'custom' : 'default';
+    if (bgModeSelect.value === 'tetrio' && !bgNumberInput.value) bgModeSelect.value = 'default';
+    syncBgUi();
     if (Array.isArray(data.customBgmList)) {
       customBgmList = data.customBgmList
         .filter((t) => t && typeof t.source === 'string' && t.source.trim())
@@ -958,6 +1006,9 @@ for (const [, el] of [
 }
 
 loadEngineConfig();
+// no replay loaded yet: both start locked (off)
+setCheckLock(proCheck, true);
+setCheckLock(bigB2bCheck, true);
 
 // Customize presets: named snapshots of every Customize setting (the same data as the saved engineConfig).
 // Stored in localStorage 'enginePresets' as [{ name, data, savedAt }].
@@ -1286,12 +1337,17 @@ resetEngineBtn.addEventListener('click', () => {
   actionTextSelect.value = 'all';
   colorShadowCheck.checked = false;
   proCheck.checked = false;
+  if (proCheck.disabled) proCheck.dataset.pref = '0';
   fireCheck.checked = true;
   spinCheck.checked = true;
   sirenCheck.checked = true;
   if (oldAttackCheck) oldAttackCheck.checked = false;
   bigB2bCheck.checked = false;
+  if (bigB2bCheck.disabled) bigB2bCheck.dataset.pref = '0';
   customBgInput.value = '';
+  bgModeSelect.value = 'default';
+  bgNumberInput.value = '';
+  syncBgUi();
   customBgmInput.value = '';
   bgmModeSelect.value = 'default';
   fillBgmTracks('default');
@@ -1635,13 +1691,13 @@ async function loadReplayFile(filePath, outputDirFromPath = null, { recent = tru
     replayMeta.classList.remove('hidden');
     setupSidesSelect(info);
     // Big B2B Counter only matters for Season 1 rules (B2B chaining, no surge)
-    bigB2bCheck.disabled = !info.season1;
+    setCheckLock(bigB2bCheck, !info.season1);
     currentReplayIsSeason1 = Boolean(info.season1);
     bigB2bEggStep = 0;
     bigB2bWasOff = !bigB2bCheck.checked;
     // Pro Mode is a 40L / Blitz option in TETR.IO
     const proMode = String(info.mode || '').toLowerCase();
-    proCheck.disabled = proMode !== '40l' && proMode !== 'blitz';
+    setCheckLock(proCheck, proMode !== '40l' && proMode !== 'blitz');
     hudPreview2P = !info.singleplayer;
     if (hudModeBtn) hudModeBtn.textContent = hudPreview2P ? 'Preview: 2P Versus' : 'Preview: 1P Solo';
     updateHudUi();
@@ -2575,7 +2631,7 @@ function buildJobOptions() {
     oldattack: Boolean(oldAttackUnlocked && oldAttackCheck?.checked),
     bigb2b: bigB2bCheck.checked,
     // file paths, read by the engine (background: not used in Quick Play)
-    custombg: customBgInput.value.trim(),
+    custombg: effectiveCustomBg(),
     custombgm: customBgmList[0]?.source || customBgmInput.value.trim(),
     custombgmlist: customBgmList.map((t) => ({ source: t.source, title: t.title || '', artist: t.artist || '' })),
     // Background Music: default / calm / battle (bgmtrack = TETR.IO song id) / custom (custombgm file)
@@ -3223,6 +3279,99 @@ tpSfxClearBtn?.addEventListener('click', () => {
 });
 
 // Custom background image & BGM (Customize tab)
+const bgPickModal = document.getElementById('bgPickModal');
+const bgPickGrid = document.getElementById('bgPickGrid');
+const bgPickPreviewImg = document.getElementById('bgPickPreviewImg');
+const bgPickPreviewLabel = document.getElementById('bgPickPreviewLabel');
+let bgPickSelected = 0;
+let bgPickPrevMode = 'default';
+function bgPickShow(n) {
+  bgPickSelected = n;
+  bgPickPreviewImg.src = tetrioBgUrl(n);
+  bgPickPreviewLabel.textContent = `TETR.IO Background ${n}`;
+  for (const b of bgPickGrid.children) b.classList.toggle('selected', Number(b.dataset.n) === n);
+}
+// grid thumbnails: each background is loaded once, one at a time, and drawn small onto a canvas;
+// only the preview card shows a full-size image
+let bgThumbsLoading = false;
+async function loadBgThumbs() {
+  if (bgThumbsLoading) return;
+  bgThumbsLoading = true;
+  for (const b of bgPickGrid.children) {
+    if (b.dataset.drawn) continue;
+    try {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = tetrioBgUrl(Number(b.dataset.n));
+      await img.decode();
+      const cv = b.querySelector('canvas');
+      const ctx = cv.getContext('2d');
+      ctx.imageSmoothingQuality = 'medium';
+      const sc = Math.max(cv.width / img.naturalWidth, cv.height / img.naturalHeight);
+      const w = img.naturalWidth * sc, h = img.naturalHeight * sc;
+      ctx.drawImage(img, (cv.width - w) / 2, (cv.height - h) / 2, w, h);
+      img.src = '';
+      b.dataset.drawn = '1';
+    } catch {}
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  bgThumbsLoading = false;
+}
+function openBgPickModal() {
+  if (!bgPickGrid.children.length) {
+    for (let n = 1; n <= TETRIO_BG_COUNT; n++) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.n = String(n);
+      b.title = `TETR.IO Background ${n}`;
+      b.innerHTML = `<canvas width="160" height="90"></canvas><span>${n}</span>`;
+      b.addEventListener('click', () => bgPickShow(n));
+      b.addEventListener('dblclick', () => { bgPickShow(n); useBgPick(); });
+      bgPickGrid.appendChild(b);
+    }
+  }
+  bgPickShow(Number(bgNumberInput.value) || 1);
+  loadBgThumbs();
+  bgPickModal.classList.add('open');
+  bgPickModal.setAttribute('aria-hidden', 'false');
+  bgPickGrid.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+}
+function closeBgPickModal(cancelled) {
+  bgPickModal.classList.remove('open');
+  bgPickModal.setAttribute('aria-hidden', 'true');
+  // cancelled with no background picked yet: go back to the previous choice
+  if (cancelled && !Number(bgNumberInput.value)) {
+    bgModeSelect.value = bgPickPrevMode === 'tetrio' ? 'default' : bgPickPrevMode;
+    syncBgUi();
+  }
+}
+function useBgPick() {
+  bgNumberInput.value = String(bgPickSelected || 1);
+  bgModeSelect.value = 'tetrio';
+  closeBgPickModal(false);
+  syncBgUi();
+  saveEngineConfig();
+  scheduleClip();
+}
+bgModeSelect.addEventListener('focus', () => { bgPickPrevMode = bgModeSelect.value; });
+bgModeSelect.addEventListener('mousedown', () => { bgPickPrevMode = bgModeSelect.value; });
+bgModeSelect.addEventListener('change', () => {
+  syncBgUi();
+  if (bgModeSelect.value === 'tetrio') { openBgPickModal(); return; }
+  saveEngineConfig();
+  scheduleClip();
+});
+document.getElementById('changeTetrioBgBtn')?.addEventListener('click', () => { bgPickPrevMode = 'tetrio'; openBgPickModal(); });
+document.getElementById('bgPickUseBtn')?.addEventListener('click', useBgPick);
+document.getElementById('bgPickCancelBtn')?.addEventListener('click', () => closeBgPickModal(true));
+document.getElementById('bgPickCloseBtn')?.addEventListener('click', () => closeBgPickModal(true));
+bgPickModal?.addEventListener('mousedown', (e) => { if (e.target === bgPickModal) closeBgPickModal(true); });
+document.addEventListener('keydown', (e) => {
+  if (!bgPickModal?.classList.contains('open')) return;
+  if (e.key === 'Escape') closeBgPickModal(true);
+  else if (e.key === 'Enter') useBgPick();
+});
+syncBgUi();
 document.getElementById('pickCustomBgBtn')?.addEventListener('click', async () => {
   const file = await window.api.pickMedia('background');
   const picked = Array.isArray(file) ? file[0] : file;
