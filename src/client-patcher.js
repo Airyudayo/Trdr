@@ -327,7 +327,94 @@ function oldAttackFxFactory(getPixi, getFront, getRt, zs, getIc, xc) {
     },
   };
 
+  // Old impending-garbage bar (pbm "UpdateBar" in the old client): one solid colour per 20 lines. A full
+  // layer stops at the board's height and the next 20 lines start again from the bottom in the next
+  // colour, drawn over the previous layer. The shown count eases toward the real one (0.9^frames) and
+  // the part still moving is drawn see-through in red.
+  const BAR_COLS = [0xff0000, 0xffc000, 0x1fbb00, 0x006cff, 0x6c00ff, 0xff72fd];
+  const BAR_MAX = 20;
+  const IsF = (v) => (v * 92) / 30;
+  function barCells(lines) {
+    const e = (lines / BAR_MAX) * 20;
+    return Math.min(20, e) + (e - Math.min(20, e)) / 20 / 3;
+  }
+  function barLines(b) {
+    let n = 0;
+    for (const g of b.d.segments.values()) n += g.size || 0;
+    return Math.round(n * b.parent.ctx.H * 1000) / 1000;
+  }
+  function barDraw(b) {
+    const P = pixi();
+    const C = b.container;
+    if (!C || C.destroyed) return;
+    b.d.dirty = false;
+    for (const c of C.removeChildren()) c.destroy();
+    let t = b.d.oldCount || 0;
+    let a = b.d.oldTarget ?? t;
+    const M = BAR_MAX;
+    const W = IsF(b.parent.barWidth);
+    const full = IsF(getIc().x * b.parent.ctx.H);
+    const hOf = (n) => (full * barCells(n)) / 20;
+    const rect = (col, al, h) => {
+      const r = new P.Sprite(P.Texture.WHITE);
+      r.tint = col;
+      r.alpha = al;
+      r.width = W;
+      r.height = h;
+      r.position.set(0, full - h);
+      C.addChild(r);
+    };
+    if (t > 12 * M) t = 6 * M + (t % M) * 6;
+    if (a > 12 * M) a = 6 * M + (a % M) * 6;
+    let i = Math.min(t, a);
+    let l = Math.min(Math.max(t, a), M);
+    if (l === i || i >= M) l = 0;
+    if (l !== i && l !== 0) rect(BAR_COLS[0], t > a ? 0.33 : 0.66, hOf(l));
+    for (let n = 0; i > 0; n++, i -= M) rect(BAR_COLS[n % 6], 1, hOf(i));
+  }
+  function barTick(b, dT) {
+    const C = b.container;
+    if (!C || C.destroyed) return false;
+    const target = barLines(b);
+    b.d.oldTarget = target;
+    let c = b.d.oldCount ?? 0;
+    const g = getRt().video.graphics;
+    if (c !== target) {
+      if (g === 'minimal') c = target;
+      else {
+        c = target + (c - target) * Math.pow(0.9, dT);
+        if (Math.abs(c - target) / BAR_MAX < 0.01) c = target;
+      }
+      b.d.oldCount = c;
+      barDraw(b);
+    } else if (b.d.dirty) barDraw(b);
+    // Ultra: red streaks rising through the filled part every 5 frames
+    if (g === 'ultra' && c > 0 && b.parent.S?.playing && b.parent.IsFullMode() && getFront()) {
+      b.d.oldSparkT = (b.d.oldSparkT || 0) + dT;
+      if (b.d.oldSparkT >= 5) {
+        b.d.oldSparkT %= 5;
+        const P = pixi();
+        const full = IsF(getIc().x * b.parent.ctx.H);
+        const cells = barCells(c);
+        const hc = (full * cells) / 20;
+        const W = IsF(b.parent.barWidth);
+        const wt = C.worldTransform;
+        const p0 = wt.apply(new P.Point(W / 2, full - hc / 2));
+        const p1 = wt.apply(new P.Point(W / 2, full - hc + hc / 16));
+        const q0 = wt.apply(new P.Point(0, 0));
+        const q1 = wt.apply(new P.Point(0, full / 20));
+        const k = Math.hypot(q1.x - q0.x, q1.y - q0.y) / OLD_CELL;
+        const hOld = cells * OLD_CELL;
+        const wOld = OLD_CELL / 1.8;
+        streak('bokeh', p0.x, p0.y, 0xff0000, 2, 0.5, 0.03, wOld, hOld, 0.04, 265, 275, 0, 100, 0, 0.05, 0, 0.1, [0.8, 2.5], false, k);
+        streak('bokeh', p1.x, p1.y, 0xff0000, 2, 0.5, 0.03, wOld, hOld / 8, 0.06, 260, 280, 0, 125, 0, 0.05, 0, 0.1, [0.8, 2.5], false, k);
+      }
+    }
+    return false;
+  }
+
   return {
+    bar: { draw: barDraw, tick: barTick },
     // Outgoing attack (TETR.IO's own beam is skipped when this returns true). The old client drew the
     // match from the player's point of view: the left board is "you". Your attacks fly out as up to 8 small
     // sparks; the opponent's attacks arrive on your board as one spark that grows with the attack.
@@ -823,6 +910,20 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         );
       } else {
         console.warn('[client-patcher] old_attack_sparks: pattern not found');
+      }
+    }
+    // Old Attack Style: the old layered impending-garbage bar (oldAttackFxFactory "bar")
+    {
+      const segUpd = '_updateContents(){Cc(this.container);let e=0;for(const t of this.d.segments.values()){const n=this._getBarHeight(t.size)';
+      const segProg = 'this.d.dirty&&this._updateContents(),["medium","high","ultra"].includes(rt.video.graphics)))for(const t of this.d.segments.values()){if("corruption"';
+      if (source.split(segUpd).length === 2 && source.split(segProg).length === 2) {
+        source = source.replace(segUpd, () => segUpd.replace('_updateContents(){', '_updateContents(){if(window.__trdrOldAttackStyle&&window.__trdrOldFX)return window.__trdrOldFX.bar.draw(this);'));
+        source = source.replace(
+          segProg,
+          () => '(window.__trdrOldAttackStyle&&window.__trdrOldFX?window.__trdrOldFX.bar.tick(this,e):(this.d.dirty&&this._updateContents(),["medium","high","ultra"].includes(rt.video.graphics)))))for(const t of this.d.segments.values()){if("corruption"'
+        );
+      } else {
+        console.warn('[client-patcher] old_garbage_bar: pattern not found');
       }
     }
     const bounceKey = 'case"bounce":Tc.animate(';
