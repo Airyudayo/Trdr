@@ -97,6 +97,17 @@ These resources are cached for subsequent use, meaning an internet connection is
 TETR.IO resources are not bundled with the project.
 
 ---
+## AI Usage & Contributions
+
+AI-assisted tools are part of the development workflow of Trdr, particularly in researching and recreating behaviors from TETR.IO's original client.
+
+They are used to help analyze existing implementations and reproduce parts of the original rendering and audio systems. This contributes to a significant portion of the replication work.
+
+The project maintainer oversees how these components are implemented and brought together, handles additional modifications and bug fixes, improves performance, and tests the results to ensure they work as expected. The development also involves introducing new functionality and improvements beyond what the original replay system provides.
+
+All AI-assisted output is subject to review and further development before being incorporated into the project. AI involvement is acknowledged as part of the development process, while project ownership, technical decisions, and maintenance remain with the project maintainer.
+
+---
 
 ## **Credits**
 
