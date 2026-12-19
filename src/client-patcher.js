@@ -409,12 +409,58 @@ function oldAttackFxFactory(getPixi, getFront, getRt, zs, getIc, xc) {
         streak('bokeh', p0.x, p0.y, 0xff0000, 2, 0.5, 0.03, wOld, hOld, 0.04, 265, 275, 0, 100, 0, 0.05, 0, 0.1, [0.8, 2.5], false, k);
         streak('bokeh', p1.x, p1.y, 0xff0000, 2, 0.5, 0.03, wOld, hOld / 8, 0.06, 260, 280, 0, 125, 0, 0.05, 0, 0.1, [0.8, 2.5], false, k);
       }
+      // and red dust puffing up from the top of the bar every 25 frames (old "sn")
+      b.d.oldDustT = (b.d.oldDustT || 0) + dT;
+      if (b.d.oldDustT >= 25) {
+        b.d.oldDustT %= 25;
+        const P = pixi();
+        const full = IsF(getIc().x * b.parent.ctx.H);
+        const hc = (full * barCells(c)) / 20;
+        const W = IsF(b.parent.barWidth);
+        const wt = C.worldTransform;
+        const top = wt.apply(new P.Point(W / 2, full - hc));
+        const q0 = wt.apply(new P.Point(0, 0));
+        const q1 = wt.apply(new P.Point(0, full / 20));
+        const k = Math.hypot(q1.x - q0.x, q1.y - q0.y) / OLD_CELL;
+        const Pp = getRt().video.particles || 0.6;
+        const tn = (v) => v * (2.2 - Math.max(0, 2.2 * (1 - Pp)));
+        const w = (OLD_CELL / 1.8) * k;
+        play(makeEmitter({ t: 'particle', blend: 'normal', tint: 0xff0000, alpha: { s: 1, e: 0, min: 1 }, scale: { s: tn(0.08), e: tn(0.01), min: 1 }, speed: { s: 250, e: 25, min: 0.25 }, acc: [0, 250 * 2.25], rot: [265, 275], rs: [0, 0], life: [0.2, 0.8], freq: 0.05 / 2 / Pp, el: 0.05, max: 500, rect: [-w / 2, 0, w, 0], k, ks: k }, top.x, top.y));
+      }
     }
     return false;
   }
 
+  // Old action-text streaks (Ultra): ho.splashStyles[*].ultra in the old client. [streak height, ricegrain
+  // width or 0, colour or null = the text's own colour] in old 1080p px.
+  const SPLASH = {
+    clear: [45, 0, 0xffffff],
+    tspin: [20, 40, null],
+    also: [20, 40, 0xffd964],
+    combo: [50, 70, 0xffffff],
+  };
+  function splashStreaks(x, y, col, h, w, k) {
+    streak('bokeh', x, y, col, 3, 1.5, 0.5, 0, h * Q, 0.02, 175, 185, 0, 300, 150, 0.5, 0, 0.1, [0.8, 2.5], false, k);
+    streak('ricegrain', x, y, col, 3, 1.5, 0.5, 0, h * Q, 0.02, 175, 185, 0, 300, 150, 0.5, 0, 0.1, [0.8, 2.5], false, k);
+    if (w) streak('ricegrain', x, y, col, 1, 0.18, 0.14, 0, w * Q, 0.8, 179, 181, 0, 300, 250, 0.5, 0, 0.9, [0.35, 1], true, k);
+  }
+
   return {
     bar: { draw: barDraw, tick: barTick },
+    // A board's action text (TRIPLE, T-SPIN, B2B, COMBO...) just appeared: the old streaks fly out to its left
+    splash(fx) {
+      if (getRt().video.graphics !== 'ultra' || !fx?.text || fx.text.destroyed) return;
+      let name = null;
+      for (const [key, v] of fx.parent?.effects || []) if (v === fx) name = key;
+      const st = SPLASH[name];
+      const E = fx.parent?.ctx;
+      if (!st || !E?.hm) return;
+      const b = fx.text.getBounds();
+      const k = cellScale(E);
+      const left = xc(E.hm.H.stackobj, 0, 0, E.hm.S()).x;
+      const col = st[2] ?? (typeof fx.text.tint === 'number' ? fx.text.tint : 0xffffff);
+      splashStreaks(left - 25 * k, b.y + b.height / 2, col, st[0], st[1], k);
+    },
     // Outgoing attack (TETR.IO's own beam is skipped when this returns true). The old client drew the
     // match from the player's point of view: the left board is "you". Your attacks fly out as up to 8 small
     // sparks; the opponent's attacks arrive on your board as one spark that grows with the attack.
@@ -924,6 +970,26 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         );
       } else {
         console.warn('[client-patcher] old_garbage_bar: pattern not found');
+      }
+    }
+    // Old Attack Style: old action-text streaks (Ultra) when a TRIPLE / T-SPIN / B2B / COMBO text appears
+    {
+      const splEnd = 'e===this.text&&this.delete()}),5e3)}}delete(){this.text&&(this.text.destroy(),this.text=null)}},tp.generic.ns.shout';
+      if (source.split(splEnd).length === 2) {
+        source = source.replace(splEnd, () => splEnd.replace('5e3)}}delete(){', '5e3)};window.__trdrOldAttackStyle&&window.__trdrOldFX&&this.text&&window.__trdrOldFX.splash(this)}delete(){'));
+      } else {
+        console.warn('[client-patcher] old_splash_streaks: pattern not found');
+      }
+    }
+    // Old Attack Style: the B2B background ring with the old client's numbers (200 particles at speed 250)
+    {
+      const ringPat = /(\w+)\.hm\.IsFullMode\(\)&&0!==\1\.lm\.H\.soundSkipRate&&Rl\.play\("bgcircle"\),(\w+)\.stats\.btb>1&&/g;
+      const ringFound = [...source.matchAll(ringPat)];
+      if (ringFound.length === 1) {
+        const m = ringFound[0];
+        source = source.slice(0, m.index) + m[0].replace('Rl.play("bgcircle")', 'Rl.play("bgcircle",window.__trdrOldAttackStyle?{amt:200,speed:250}:{})') + source.slice(m.index + m[0].length);
+      } else {
+        console.warn('[client-patcher] old_b2b_ring: pattern not found');
       }
     }
     const bounceKey = 'case"bounce":Tc.animate(';
