@@ -806,7 +806,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
           const zenithInit =
             `(${gameVar}.__zenithInit={gamemode:e.gamemode,mods:e.replay?.options?.zenith_mods||[]}),` +
             `((e.gamemode==="zenith"||e.gamemode==="zenithex")&&(` +
-            `${audioVar}.BgmPlaySmoothlyWithRandom("zenith"),` +
+            `${audioVar}.BgmPlaySmoothlyWithRandom(${gameVar}.__zenithInit.mods.includes("elf")?"cross-strike-dispatch":"zenith"),` +
             `${audioVar}.BgmDynSetParam("state",2),` +
             `${audioVar}.BgmDynSetParam("isExpert",e.gamemode==="zenithex"||${gameVar}.__zenithInit.mods.includes("expert")?1:0),` +
             `${audioVar}.BgmDynSetParam("isReverse",${gameVar}.__zenithInit.mods.some(mod=>String(mod).endsWith("_reversed"))?1:0),` +
@@ -816,7 +816,8 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
           const zenithStart =
             `;const __zi=${gameVar}.__zenithInit;` +
             `if(__zi&&(__zi.gamemode==="zenith"||__zi.gamemode==="zenithex")){` +
-            `${audioVar}.BgmPlaySmoothlyWithRandom("zenith");` +
+            // Workshop Crafting (1.7.10 "elf" mod) has its own song instead of the dynamic tower music
+            `${audioVar}.BgmPlaySmoothlyWithRandom(__zi.mods.includes("elf")?"cross-strike-dispatch":"zenith");` +
             `${audioVar}.BgmDynSetParam("state",2);` +
             `}else{${audioVar}.BgmPlaySmoothly("shiroi-hyoutan");}`;
           return m[0]
