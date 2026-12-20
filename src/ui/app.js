@@ -525,6 +525,7 @@ function setupSidesSelect(info) {
 const colorShadowCheck = document.getElementById('colorShadowCheck');
 const proCheck = document.getElementById('proCheck');
 const sirenCheck = document.getElementById('sirenCheck');
+const christmasCheck = document.getElementById('christmasCheck');
 const oldAttackCheck = document.getElementById('oldAttackCheck');
 const oldAttackLabel = document.getElementById('oldAttackLabel');
 const OLD_ATTACK_UNLOCK_KEY = 'trdr.oldAttackUnlocked';
@@ -703,6 +704,7 @@ const engineCheckControls = [
   ['fire', fireCheck],
   ['spin', spinCheck],
   ['siren', sirenCheck],
+  ['christmas', christmasCheck],
   ['oldattack', oldAttackCheck],
   ['bigb2b', bigB2bCheck],
 ];
@@ -1341,6 +1343,7 @@ resetEngineBtn.addEventListener('click', () => {
   fireCheck.checked = true;
   spinCheck.checked = true;
   sirenCheck.checked = true;
+  christmasCheck.checked = true;
   if (oldAttackCheck) oldAttackCheck.checked = false;
   bigB2bCheck.checked = false;
   if (bigB2bCheck.disabled) bigB2bCheck.dataset.pref = '0';
@@ -1713,6 +1716,8 @@ async function loadReplayFile(filePath, outputDirFromPath = null, { recent = tru
     const modeLower = String(info.mode || '').toLowerCase();
     const isQp2 = modeLower === 'zenith' || modeLower === 'zenithex';
     applyQpBackgroundDefault(isQp2);
+    // Old Attack Style is a Season 1 look: locked off for Quick Play
+    setCheckLock(oldAttackCheck, isQp2);
     // Quick Play keeps its own tower background and music: hide both choices
     customBgField?.classList.toggle('hidden', isQp2);
     bgmGroup?.classList.toggle('hidden', isQp2);
@@ -2628,6 +2633,8 @@ function buildJobOptions() {
     fire: fireCheck.checked,
     spin: spinCheck.checked,
     siren: sirenCheck.checked,
+    // TETR.IO 1.7.10 festive skin (board, minos, snowcaps, sounds, music); TETR.IO calls "off" Grinch Mode
+    grinch: !christmasCheck.checked,
     oldattack: Boolean(oldAttackUnlocked && oldAttackCheck?.checked),
     bigb2b: bigB2bCheck.checked,
     // file paths, read by the engine (background: not used in Quick Play)
@@ -3009,6 +3016,7 @@ for (const el of [
   fireCheck,
   spinCheck,
   sirenCheck,
+  christmasCheck,
   oldAttackCheck,
   bigB2bCheck,
   scoreboardCheck,
