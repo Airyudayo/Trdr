@@ -515,7 +515,7 @@
               <input id="oldAttackCheck" type="checkbox" />
               <span>Old Attack Style</span>
             </label>
-            <label class="check" title="Same as TETR.IO's Grinch Mode: no Christmas skin, snowcaps, snowy sounds or holiday music, except in Workshop Crafting runs">
+            <label id="grinchLabel" class="check" title="Same as TETR.IO's Grinch Mode: no Christmas skin, snowcaps, snowy sounds or holiday music, except in Workshop Crafting runs">
               <input id="grinchCheck" type="checkbox" />
               <span>Grinch Mode</span>
             </label>
@@ -815,7 +815,16 @@
         <button id="bgPickCloseBtn" type="button" class="preset-close" title="Close" aria-label="Close">✕</button>
       </div>
       <div class="bg-pick-preview"><img id="bgPickPreviewImg" alt="" /><span id="bgPickPreviewLabel"></span></div>
-      <div id="bgPickGrid" class="bg-pick-grid"></div>
+      <div class="bg-pick-scroll">
+        <div id="bgPickSnowSection" class="bg-pick-section hidden">
+          <div class="bg-pick-heading">Winter / Snow Backgrounds</div>
+          <div id="bgPickSnowGrid" class="bg-pick-grid"></div>
+        </div>
+        <div class="bg-pick-section">
+          <div class="bg-pick-heading">TETR.IO Backgrounds</div>
+          <div id="bgPickGrid" class="bg-pick-grid"></div>
+        </div>
+      </div>
       <div class="preset-actions bg-pick-actions">
         <button id="bgPickCancelBtn" type="button" class="btn btn-secondary btn-sm">Cancel</button>
         <button id="bgPickUseBtn" type="button" class="btn btn-primary btn-sm">Use This Background</button>

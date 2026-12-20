@@ -429,7 +429,8 @@ window.__runReplayExport = async function ({
   const usingWebCodecs = await initWebCodecs();
   bridge.notifyEncoderMode?.(usingWebCodecs ? 'webcodecs' : 'ffmpeg-pipe');
 
-  const boardShiftX = !singleplayer ? -Math.round(width * 0.0025) : 0;
+  const boardShiftX = !singleplayer ? -Math.round(width * 0.0018) : 0;
+  const boardShiftY = !singleplayer ? Math.round(height * 0.0435) : 0;
   // Right board on top, so its action text isn't hidden under the left board
   const keepBoardOrder = () => {
     const stage = native.app?.stage;
@@ -463,7 +464,7 @@ window.__runReplayExport = async function ({
     const boardDxPx = Math.round((Number(hudLayout?.board?.dx) || 0) * hScale);
     const boardDyPx = Math.round((Number(hudLayout?.board?.dy) || 0) * hScale);
     const hasHud = boardDxPx !== 0 || boardDyPx !== 0;
-    if (!boardShiftX && !hasHud && !window.__trdrHudApplied) return;
+    if (!boardShiftX && !boardShiftY && !hasHud && !window.__trdrHudApplied) return;
     if (!native.app?.stage?.children) return;
     const ch = native.app.stage.children;
     const bgIdx = ch.findIndex((c) => c?.name === 'bgContainer');
@@ -473,14 +474,22 @@ window.__runReplayExport = async function ({
       if (node.__trdrLastSetX !== node.x) node.__trdrBaseX = node.x;
       if (node.__trdrLastSetY !== node.y) node.__trdrBaseY = node.y;
       const baseX = boardShiftX ? boardShiftX : (node.__trdrBaseX ?? 0);
-      const baseY = node.__trdrBaseY ?? 0;
+      const baseY = (node.__trdrBaseY ?? 0) + boardShiftY;
       if (!hasHud) {
-        if (boardShiftX || node.__trdrLastSetX !== undefined) {
+        if (boardShiftX || boardShiftY || node.__trdrLastSetX !== undefined || node.__trdrLastSetY !== undefined) {
           node.x = baseX;
           node.y = baseY;
+          if (boardShiftX || boardShiftY) {
+            node.__trdrLastSetX = node.x;
+            node.__trdrLastSetY = node.y;
+          } else {
+            delete node.__trdrLastSetX;
+            delete node.__trdrLastSetY;
+          }
+        } else {
+          delete node.__trdrLastSetX;
+          delete node.__trdrLastSetY;
         }
-        delete node.__trdrLastSetX;
-        delete node.__trdrLastSetY;
         return;
       }
       node.x = baseX + boardDxPx;

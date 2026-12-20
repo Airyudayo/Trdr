@@ -211,12 +211,27 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
     }
 
     onProgress({ stage: 'Finalizing local cache...', progress: 0.9, files: filesCount, bytes: bytesDownloaded });
-    // Preserve previously cached static media/background tiles (/res/panelsoil/, /res/bgm/, /res/sfx/)
+    // Cache all seasonal snow backgrounds (/res/bg/snowbgs/1..16.jpg)
+    for (let bgIdx = 1; bgIdx <= 16; bgIdx++) {
+      const bgUrl = `https://tetr.io/res/bg/snowbgs/${bgIdx}.jpg`;
+      const bgKey = `GET ${bgUrl}`;
+      if (manifest.entries[bgKey]) continue;
+      try {
+        const res = await net.fetch(bgUrl);
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          const hash = sha256(buf);
+          await fs.writeFile(path.join(objectsDir, hash), buf);
+          manifest.entries[bgKey] = { hash, status: 200, type: res.headers.get('content-type') || 'image/jpeg' };
+        }
+      } catch {}
+    }
+    // Preserve previously cached static media/background tiles (/res/panelsoil/, /res/bgm/, /res/sfx/, /res/bg/snowbgs/)
     try {
       const prevManifest = JSON.parse(await fs.readFile(path.join(absCache, 'manifest.json'), 'utf8'));
       for (const [k, entry] of Object.entries(prevManifest?.entries || {})) {
         if (manifest.entries[k] || !entry?.hash) continue;
-        if (!/\/res\/(panelsoil|bgm|sfx)\//.test(k)) continue;
+        if (!/\/res\/(panelsoil|bgm|sfx|bg\/snowbgs)\//.test(k)) continue;
         const srcObj = path.join(absCache, 'objects', entry.hash);
         const dstObj = path.join(objectsDir, entry.hash);
         try {
@@ -325,7 +340,7 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
 
     // Custom background image (Customize tab): served in place of every regular TETR.IO background
     // (/res/bg/<n>.jpg; Quick Play's tower backgrounds live in /res/bg/zenith/ and are left alone)
-    if (customBackground && request.method === 'GET' && /^\/res\/bg\/\d+\.jpg$/i.test(url.pathname)) {
+    if (customBackground && request.method === 'GET' && /^\/res\/bg\/(?:snowbgs\/)?\d+\.jpg$/i.test(url.pathname)) {
       try {
         const body = await fs.readFile(customBackground);
         const ext = path.extname(customBackground).toLowerCase();
@@ -343,7 +358,7 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
           headers: { 'content-type': exact.contentType, 'access-control-allow-origin': '*' },
         });
       }
-      if (appearance.bgOverride && /^\/res\/bg\/(?:\d+|zenith\/[^/]+)\.(?:jpg|jpeg|png|webp)$/i.test(url.pathname)) {
+      if (appearance.bgOverride && /^\/res\/bg\/(?:(?:snowbgs\/)?\d+|zenith\/[^/]+)\.(?:jpg|jpeg|png|webp)$/i.test(url.pathname)) {
         return new Response(appearance.bgOverride.body, {
           status: 200,
           headers: { 'content-type': appearance.bgOverride.contentType, 'access-control-allow-origin': '*' },

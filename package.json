@@ -1,6 +1,6 @@
 {
   "name": "trdr",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "Render TETR.IO replays (.ttr, .ttrm) to MP4 using TETR.IO's native WebGL/Pixi engine with replay tool UI removed.",
   "main": "src/main.js",
   "scripts": {

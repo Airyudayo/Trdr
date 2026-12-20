@@ -587,7 +587,11 @@ body.welcome-open .window-header > :not(.window-controls) { visibility: hidden; 
 .bg-pick-preview { position: relative; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; background: var(--subtle); }
 .bg-pick-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .bg-pick-preview span { position: absolute; left: 8px; bottom: 8px; padding: 2px 8px; border-radius: 4px; background: rgba(0,0,0,.6); color: #fff; font-size: 12px; }
-.bg-pick-grid { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 8px; padding: 4px; max-height: min(220px, 30vh); overflow-y: auto; scrollbar-gutter: stable; }
+.bg-pick-scroll { display: flex; flex-direction: column; gap: 12px; max-height: min(240px, 32vh); overflow-y: auto; scrollbar-gutter: stable; padding-right: 2px; }
+.bg-pick-section { display: flex; flex-direction: column; gap: 6px; }
+.bg-pick-section.hidden { display: none; }
+.bg-pick-heading { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding-left: 4px; }
+.bg-pick-grid { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 8px; padding: 4px; }
 .bg-pick-grid button { position: relative; flex: 0 0 calc((100% - 48px) / 7); width: calc((100% - 48px) / 7); padding: 0; border: 0; border-radius: 4px; overflow: hidden; background: var(--subtle); cursor: pointer; }
 .bg-pick-grid button canvas { width: 100%; height: auto; display: block; }
 .bg-pick-grid button span { position: absolute; right: 3px; bottom: 2px; font-size: 10px; color: #fff; text-shadow: 0 0 3px #000; }

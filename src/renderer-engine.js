@@ -810,6 +810,7 @@ async function renderReplay({
   }
 
   const videoOverrides = { ...(engineSettings || {}) };
+  if (!isChristmasSeason()) videoOverrides.grinch = true;
   if (!isZenith && videoOverrides.custombg) {
     const resolvedBg = await resolveCustomMediaUrl(videoOverrides.custombg, 'bg', cacheDir, onProgress);
     videoOverrides.custombg = resolvedBg.path;
@@ -1116,8 +1117,13 @@ function applyWinBy(scoreboard, winBy) {
   scoreboard.title = `${mode} FT${ft}+${wb}`;
 }
 
+function isChristmasSeason(now = new Date()) {
+  return now.getUTCMonth() === 11 && now.getUTCDate() >= 5 && now.getUTCDate() <= 31;
+}
+
 function buildVideoOverrides({ engineSettings = null, bgOpacity = 100, boardOpacity = 85 }) {
   const videoOverrides = { ...(engineSettings || {}) };
+  if (!isChristmasSeason()) videoOverrides.grinch = true;
   if (videoOverrides.actiontext === 'onlyimportant') videoOverrides.actiontext = 'some';
   else if (videoOverrides.actiontext === 'none') videoOverrides.actiontext = 'off';
   if (typeof videoOverrides.particles === 'number' && Number.isFinite(videoOverrides.particles)) {

@@ -526,6 +526,7 @@ const colorShadowCheck = document.getElementById('colorShadowCheck');
 const proCheck = document.getElementById('proCheck');
 const sirenCheck = document.getElementById('sirenCheck');
 const grinchCheck = document.getElementById('grinchCheck');
+const grinchLabel = document.getElementById('grinchLabel');
 const oldAttackCheck = document.getElementById('oldAttackCheck');
 const oldAttackLabel = document.getElementById('oldAttackLabel');
 const OLD_ATTACK_UNLOCK_KEY = 'trdr.oldAttackUnlocked';
@@ -547,17 +548,55 @@ const bgNumberInput = document.getElementById('bgNumberInput');
 const customBgRow = document.getElementById('customBgRow');
 const tetrioBgRow = document.getElementById('tetrioBgRow');
 const TETRIO_BG_COUNT = 35;
-const tetrioBgUrl = (n) => `https://tetr.io/res/bg/${n}.jpg`;
+const TETRIO_SNOW_BG_COUNT = 16;
+function isChristmasSeason(now = new Date()) {
+  return now.getUTCMonth() === 11 && now.getUTCDate() >= 5 && now.getUTCDate() <= 31;
+}
+function syncGrinchVisibility() {
+  grinchLabel?.classList.toggle('hidden', !isChristmasSeason());
+}
+syncGrinchVisibility();
+function parseTetrioBgId(raw) {
+  const s = String(raw || '').trim();
+  if (s.startsWith('snow-')) {
+    const num = Number(s.slice(5));
+    if (Number.isFinite(num) && num >= 1 && num <= TETRIO_SNOW_BG_COUNT) return { id: `snow-${num}`, kind: 'snow', num };
+    return null;
+  }
+  const num = Number(s);
+  if (Number.isFinite(num) && num >= 1 && num <= TETRIO_BG_COUNT) return { id: String(num), kind: 'normal', num };
+  return null;
+}
+const tetrioBgUrl = (raw) => {
+  const p = parseTetrioBgId(raw);
+  if (!p) return '';
+  return p.kind === 'snow' ? `https://tetr.io/res/bg/snowbgs/${p.num}.jpg` : `https://tetr.io/res/bg/${p.num}.jpg`;
+};
+const tetrioBgLabel = (raw) => {
+  const p = parseTetrioBgId(raw);
+  if (!p) return 'TETR.IO Background';
+  return p.kind === 'snow' ? `Snow Background ${p.num}` : `TETR.IO Background ${p.num}`;
+};
 // Background: default (random) / tetrio (bgNumber, picked in a popup) / custom (file or URL)
 function syncBgUi() {
-  const n = Number(bgNumberInput.value);
+  const parsed = parseTetrioBgId(bgNumberInput.value);
+  const valid = parsed && (parsed.kind !== 'snow' || isChristmasSeason()) ? parsed : null;
+  if (parsed && !valid) bgNumberInput.value = '';
   const tOpt = bgModeSelect.querySelector('option[value="tetrio"]');
-  if (tOpt) tOpt.textContent = n ? `TETR.IO Background (${n})` : 'TETR.IO Background';
+  if (tOpt) {
+    tOpt.textContent = valid
+      ? (valid.kind === 'snow' ? `TETR.IO Background (Snow ${valid.num})` : `TETR.IO Background (${valid.num})`)
+      : 'TETR.IO Background';
+  }
   customBgRow.classList.toggle('hidden', bgModeSelect.value !== 'custom');
   tetrioBgRow.classList.toggle('hidden', bgModeSelect.value !== 'tetrio');
 }
 function effectiveCustomBg() {
-  if (bgModeSelect.value === 'tetrio') return Number(bgNumberInput.value) ? tetrioBgUrl(Number(bgNumberInput.value)) : '';
+  if (bgModeSelect.value === 'tetrio') {
+    const parsed = parseTetrioBgId(bgNumberInput.value);
+    if (parsed && (parsed.kind !== 'snow' || isChristmasSeason())) return tetrioBgUrl(parsed.id);
+    return '';
+  }
   if (bgModeSelect.value === 'custom') return customBgInput.value.trim();
   return '';
 }
@@ -3286,15 +3325,22 @@ tpSfxClearBtn?.addEventListener('click', () => {
 // Custom background image & BGM (Customize tab)
 const bgPickModal = document.getElementById('bgPickModal');
 const bgPickGrid = document.getElementById('bgPickGrid');
+const bgPickSnowSection = document.getElementById('bgPickSnowSection');
+const bgPickSnowGrid = document.getElementById('bgPickSnowGrid');
 const bgPickPreviewImg = document.getElementById('bgPickPreviewImg');
 const bgPickPreviewLabel = document.getElementById('bgPickPreviewLabel');
-let bgPickSelected = 0;
+let bgPickSelected = '1';
 let bgPickPrevMode = 'default';
-function bgPickShow(n) {
-  bgPickSelected = n;
-  bgPickPreviewImg.src = tetrioBgUrl(n);
-  bgPickPreviewLabel.textContent = `TETR.IO Background ${n}`;
-  for (const b of bgPickGrid.children) b.classList.toggle('selected', Number(b.dataset.n) === n);
+function bgPickShow(rawId) {
+  const parsed = parseTetrioBgId(rawId);
+  const id = parsed ? parsed.id : '1';
+  bgPickSelected = id;
+  bgPickPreviewImg.src = tetrioBgUrl(id);
+  bgPickPreviewLabel.textContent = tetrioBgLabel(id);
+  for (const grid of [bgPickSnowGrid, bgPickGrid]) {
+    if (!grid) continue;
+    for (const b of grid.children) b.classList.toggle('selected', b.dataset.id === id);
+  }
 }
 // grid thumbnails: each background is loaded once, one at a time, and drawn small onto a canvas;
 // only the preview card shows a full-size image
@@ -3302,12 +3348,16 @@ let bgThumbsLoading = false;
 async function loadBgThumbs() {
   if (bgThumbsLoading) return;
   bgThumbsLoading = true;
-  for (const b of bgPickGrid.children) {
+  const btns = [
+    ...(isChristmasSeason() && bgPickSnowGrid ? [...bgPickSnowGrid.children] : []),
+    ...bgPickGrid.children,
+  ];
+  for (const b of btns) {
     if (b.dataset.drawn) continue;
     try {
       const img = new Image();
       img.decoding = 'async';
-      img.src = tetrioBgUrl(Number(b.dataset.n));
+      img.src = tetrioBgUrl(b.dataset.id);
       await img.decode();
       const cv = b.querySelector('canvas');
       const ctx = cv.getContext('2d');
@@ -3322,36 +3372,44 @@ async function loadBgThumbs() {
   }
   bgThumbsLoading = false;
 }
-function openBgPickModal() {
-  if (!bgPickGrid.children.length) {
-    for (let n = 1; n <= TETRIO_BG_COUNT; n++) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.dataset.n = String(n);
-      b.title = `TETR.IO Background ${n}`;
-      b.innerHTML = `<canvas width="160" height="90"></canvas><span>${n}</span>`;
-      b.addEventListener('click', () => bgPickShow(n));
-      b.addEventListener('dblclick', () => { bgPickShow(n); useBgPick(); });
-      bgPickGrid.appendChild(b);
-    }
+function populateBgGrid(grid, count, prefix, labelPrefix) {
+  if (!grid || grid.children.length) return;
+  for (let n = 1; n <= count; n++) {
+    const id = prefix ? `${prefix}${n}` : String(n);
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.dataset.id = id;
+    b.title = `${labelPrefix} ${n}`;
+    b.innerHTML = `<canvas width="160" height="90"></canvas><span>${n}</span>`;
+    b.addEventListener('click', () => bgPickShow(id));
+    b.addEventListener('dblclick', () => { bgPickShow(id); useBgPick(); });
+    grid.appendChild(b);
   }
-  bgPickShow(Number(bgNumberInput.value) || 1);
+}
+function openBgPickModal() {
+  const xmas = isChristmasSeason();
+  bgPickSnowSection?.classList.toggle('hidden', !xmas);
+  if (xmas) populateBgGrid(bgPickSnowGrid, TETRIO_SNOW_BG_COUNT, 'snow-', 'Snow Background');
+  populateBgGrid(bgPickGrid, TETRIO_BG_COUNT, '', 'TETR.IO Background');
+  const cur = parseTetrioBgId(bgNumberInput.value);
+  const initial = cur && (cur.kind !== 'snow' || xmas) ? cur.id : '1';
+  bgPickShow(initial);
   loadBgThumbs();
   bgPickModal.classList.add('open');
   bgPickModal.setAttribute('aria-hidden', 'false');
-  bgPickGrid.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+  (bgPickSnowGrid?.querySelector('.selected') || bgPickGrid.querySelector('.selected'))?.scrollIntoView({ block: 'nearest' });
 }
 function closeBgPickModal(cancelled) {
   bgPickModal.classList.remove('open');
   bgPickModal.setAttribute('aria-hidden', 'true');
   // cancelled with no background picked yet: go back to the previous choice
-  if (cancelled && !Number(bgNumberInput.value)) {
+  if (cancelled && !parseTetrioBgId(bgNumberInput.value)) {
     bgModeSelect.value = bgPickPrevMode === 'tetrio' ? 'default' : bgPickPrevMode;
     syncBgUi();
   }
 }
 function useBgPick() {
-  bgNumberInput.value = String(bgPickSelected || 1);
+  bgNumberInput.value = bgPickSelected || '1';
   bgModeSelect.value = 'tetrio';
   closeBgPickModal(false);
   syncBgUi();
