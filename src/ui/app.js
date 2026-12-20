@@ -525,6 +525,7 @@ function setupSidesSelect(info) {
 const colorShadowCheck = document.getElementById('colorShadowCheck');
 const proCheck = document.getElementById('proCheck');
 const sirenCheck = document.getElementById('sirenCheck');
+const grinchCheck = document.getElementById('grinchCheck');
 const oldAttackCheck = document.getElementById('oldAttackCheck');
 const oldAttackLabel = document.getElementById('oldAttackLabel');
 const OLD_ATTACK_UNLOCK_KEY = 'trdr.oldAttackUnlocked';
@@ -703,6 +704,7 @@ const engineCheckControls = [
   ['fire', fireCheck],
   ['spin', spinCheck],
   ['siren', sirenCheck],
+  ['grinch', grinchCheck],
   ['oldattack', oldAttackCheck],
   ['bigb2b', bigB2bCheck],
 ];
@@ -1341,6 +1343,7 @@ resetEngineBtn.addEventListener('click', () => {
   fireCheck.checked = true;
   spinCheck.checked = true;
   sirenCheck.checked = true;
+  grinchCheck.checked = false;
   if (oldAttackCheck) oldAttackCheck.checked = false;
   bigB2bCheck.checked = false;
   if (bigB2bCheck.disabled) bigB2bCheck.dataset.pref = '0';
@@ -1713,6 +1716,8 @@ async function loadReplayFile(filePath, outputDirFromPath = null, { recent = tru
     const modeLower = String(info.mode || '').toLowerCase();
     const isQp2 = modeLower === 'zenith' || modeLower === 'zenithex';
     applyQpBackgroundDefault(isQp2);
+    // Old Attack Style is a Season 1 look: locked off for Quick Play
+    setCheckLock(oldAttackCheck, isQp2);
     // Quick Play keeps its own tower background and music: hide both choices
     customBgField?.classList.toggle('hidden', isQp2);
     bgmGroup?.classList.toggle('hidden', isQp2);
@@ -1758,11 +1763,8 @@ async function loadReplayFile(filePath, outputDirFromPath = null, { recent = tru
       syncRoundScoreCountdown();
     }
     if (nowPlayingCheck) {
-      if (isQp2) {
-        nowPlayingCheck.checked = false;
-        nowPlayingCheck.disabled = true;
-        if (nowPlayingLabel) nowPlayingLabel.title = 'Now Playing is not available for Quick Play 2 replays.';
-      } else {
+      {
+        // Quick Play too: Workshop Crafting plays one song, normal runs the tower music
         if (nowPlayingCheck.disabled) nowPlayingCheck.checked = renderPref('nowPlaying', false);
         nowPlayingCheck.disabled = false;
         if (nowPlayingLabel) nowPlayingLabel.title = '';
@@ -2628,6 +2630,8 @@ function buildJobOptions() {
     fire: fireCheck.checked,
     spin: spinCheck.checked,
     siren: sirenCheck.checked,
+    // TETR.IO's Grinch Mode: no festive skin/sounds/music (Workshop Crafting runs keep their festive board)
+    grinch: grinchCheck.checked,
     oldattack: Boolean(oldAttackUnlocked && oldAttackCheck?.checked),
     bigb2b: bigB2bCheck.checked,
     // file paths, read by the engine (background: not used in Quick Play)
@@ -3009,6 +3013,7 @@ for (const el of [
   fireCheck,
   spinCheck,
   sirenCheck,
+  grinchCheck,
   oldAttackCheck,
   bigB2bCheck,
   scoreboardCheck,

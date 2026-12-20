@@ -523,7 +523,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   }
 
   // Discover dynamic minified identifiers
-  const loginMatch = source.match(/(\w+)\.login\(e\.token,e\.userid,n,!1\)/);
+  const loginMatch = source.match(/(\w+)\.login\(e\.token,e\.userid,\w+,!1\)/);
   if (!loginMatch) throw new Error('TETR.IO patch mismatch: login identifier not found');
   const authVar = loginMatch[1];
 
@@ -538,7 +538,9 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   if (!audioMatch) throw new Error('TETR.IO patch mismatch: audio manager not found');
   const audioVar = audioMatch[1];
 
-  const soloMatch = source.match(/window\.DEVHOOK_LOAD_REPLAY_RAW=e=>\{(\w+)\.loadReplay\(/);
+  // 1.7.10 removed DEVHOOK_LOAD_REPLAY_RAW: fall back to the .ttr file-drop handler
+  const soloMatch = source.match(/window\.DEVHOOK_LOAD_REPLAY_RAW=e=>\{(\w+)\.loadReplay\(/) ||
+    source.match(/\.test\(\w+\.name\)\?\((\w+)\.loadReplay\(\w+,\{back:"home"\}\)/);
   if (!soloMatch) throw new Error('TETR.IO patch mismatch: solo replay controller not found');
   const soloVar = soloMatch[1];
 
@@ -554,6 +556,29 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   const profileMatch = source.match(/function (\w+)\(e\)\{const t=document\.createElement\("div"\);t\.classList\.add\("oob_modal"\),t\.classList\.add\("tetra_modal"\)/);
   const profileVar = profileMatch ? profileMatch[1] : null;
 
+  // Minified top-level names change between TETR.IO builds (1.7.10 renamed most of them), so the code
+  // below is written with the 1.7.9 names and ren() swaps in the names found in this build.
+  const pick = (re, i = 1) => { const mm = source.match(re); return mm ? mm[i] : null; };
+  const animM = source.match(/([\w$]+)\.animate\(this\.self\.hm\.H\.holder,\{0:\{"pivot\.y":([\w$]+)\(([\w$]+)\.x\*this\.H\+1600\)\},1:\{"pivot\.y":\2\(\3\.x\*this\.Hh\)\}\},\.5,([\w$]+)\(/);
+  const nsM = source.match(/([\w$]+)\.generic\.ns\.popup_defense=class extends ([\w$]+)\{/);
+  const textM = source.match(/new ([\w$]+)\.Text\([^,]{1,20},\{font:([\w$]+)\.get\("hun"\)/);
+  const N = {
+    o: pixiNsVar, rt: settingsVar,
+    Tc: animM?.[1], zs: animM?.[2], Ic: animM?.[3], a: animM?.[4],
+    tp: nsM?.[1], Qc: nsM?.[2], m: textM?.[1], sc: textM?.[2],
+    Rl: pick(/([\w$]+)\.play\("bgcircle"/),
+    Vl: pick(/([\w$]+)\.create\(\{pointA:/),
+    Hl: pick(/[,;]([\w$]+)=new [\w$]+\.Container,\1\.name="fxContainer"/),
+    xc: pick(/const i=([\w$]+)\(e\.hm\.H\.stackobj,[\w$]+\([\w$]+\.x\*\(e\.Wh\+e\.Wh\*\(Math\.random\(\)-/),
+    Cc: pick(/_updateContents\(\)\{([\w$]+)\(this\.container\)/),
+    wa: pick(/i\.loop=([\w$]+)\[t\]\.loop/),
+  };
+  for (const k of Object.keys(N)) if (!N[k]) N[k] = k;
+  // Works on code and on RegExp sources (names followed by . ( [ { or an escaped \. \( \[ \{)
+  const ren = (code) => code.replace(/(?<![\w$.])(tp|Qc|rt|zs|Ic|Tc|Rl|Vl|Hl|xc|sc|Cc|wa|m|o|a)(?=\\?[.([{])/g, (k) => N[k].replace(/\$/g, '\\$'));
+  const renCode = (code) => code.replace(/(?<![\w$.])(tp|Qc|rt|zs|Ic|Tc|Rl|Vl|Hl|xc|sc|Cc|wa|m|o|a)(?=[.([{])/g, (k) => N[k]);
+  const renRe = (re) => new RegExp(ren(re.source), re.flags);
+
   // 1. Offline anonymous entry bypass
   replaceOne(
     new RegExp(`${domFnVar}\\("entry_button"\\)\\.addEventListener\\("click",\\(function\\(e\\)\\{let t=`),
@@ -563,8 +588,8 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
 
   // 2. Expose WebAudio context on audio manager
   replaceOne(
-    /const s=\{get id\(\)\{return n\.id\},get state\(\)/,
-    'const s={get _ctx(){return n},get id(){return n.id},get state()',
+    /const (\w+)=\{get id\(\)\{return (\w+)\.id\},get state\(\)/,
+    (m) => `const ${m[1]}={get _ctx(){return ${m[2]}},get id(){return ${m[2]}.id},get state()`,
     'audio_ctx_getter'
   );
 
@@ -577,11 +602,17 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
 
   // 4. Expose internal engine objects on window.__native
   const gamesGetter = multiplexVar ? `(${multiplexVar}?.games||[])` : '[]';
-  replaceOne(
-    /window\.DEVHOOK_LOAD_REPLAY_RAW=e=>/,
-    `window.__native={get games(){return ${gamesGetter}},get soloReplay(){return ${soloVar}},get app(){return ${appVar}},get foreground(){return ${fgVar}},get pixi(){return window.__nativePixi},get settings(){return ${settingsVar}},get audio(){return ${audioVar}},openProfile:${profileVar || 'null'}};window.DEVHOOK_LOAD_REPLAY_RAW=e=>`,
-    'native_hook'
-  );
+  const nativeObj = `window.__native={get games(){return ${gamesGetter}},get soloReplay(){return ${soloVar}},get app(){return ${appVar}},get foreground(){return ${fgVar}},get pixi(){return window.__nativePixi},get settings(){return ${settingsVar}},get audio(){return ${audioVar}},openProfile:${profileVar || 'null'}};`;
+  if (/window\.DEVHOOK_LOAD_REPLAY_RAW=e=>/.test(source)) {
+    replaceOne(/window\.DEVHOOK_LOAD_REPLAY_RAW=e=>/, `${nativeObj}window.DEVHOOK_LOAD_REPLAY_RAW=e=>`, 'native_hook');
+  } else {
+    // 1.7.10+: recreate the removed dev hook (client-cache waits for it)
+    replaceOne(
+      /(\w+)\("menus"\)\.addEventListener\("drop",/,
+      (m) => `${nativeObj}window.DEVHOOK_LOAD_REPLAY_RAW=e=>{${soloVar}.loadReplay(e,{back:"home",isClientSide:!0}),${m[1]}("results").classList.add("fakereplay")};${m[0]}`,
+      'native_hook'
+    );
+  }
 
   // 5. Fix countdown opening slide position in replay mode
   replaceOne(
@@ -601,16 +632,20 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
 
   // 6. Capture SFX events for deterministic offline audio mixing (sounds named in window.__trdrMuteSfx, or played inside
   // window.__trdrMuteWindow [from, to] timeline seconds except the countdown, are skipped)
+  // SePlay's pan/rate params and its playing-sounds map were renamed in 1.7.10 (s->n pan, C->y map)
+  const sePlayM = source.match(/SePlay:function\(t,\w+=1,(\w+)=0,(\w+)=1\)/);
+  const sePan = sePlayM ? sePlayM[1] : 's', seRate = sePlayM ? sePlayM[2] : 'i';
+  const seMap = pick(/const p=\{\};return (\w+)\.set\(p,r\),p\},SeStop:/) || 'C';
   replaceOne(
     new RegExp(`if\\(a<=0\\)return null;const r=e\\.createBufferSource\\(\\);r\\.buffer=b;`),
-    `if(a<=0)return null;if(window.__trdrMuteSfx&&window.__trdrMuteSfx.has(t))return null;{const mw=window.__trdrMuteWindow;if(mw&&e.currentTime>=mw[0]&&e.currentTime<=mw[1]&&!/^(countdown|go$)/.test(t))return null}const __tpCustom=window.__tpResolveCustomSfx?window.__tpResolveCustomSfx(t):null;if(window.__offlineSfx){const __cb=__tpCustom?__tpCustom.buffer:b;const __co=__tpCustom?__tpCustom.offset:o.offset;const __cl=__tpCustom?__tpCustom.len:o.len;const q={buffer:__cb,offset:__co,length:__cl,gain:a,pan:"minimal"!==${settingsVar}.video.graphics?s:0,rate:"minimal"!==${settingsVar}.video.graphics?i:1,time:e.currentTime,stop:Infinity};window.__offlineSfx.push(q);const token={};C.set(token,{stop:(t=0)=>{q.stop=Math.min(q.stop,t||e.currentTime)}});return token}if(__tpCustom){const __res=window.__tpPlayResolvedSfx?window.__tpPlayResolvedSfx(e,__tpCustom,a,"minimal"!==${settingsVar}.video.graphics?s:0,"minimal"!==${settingsVar}.video.graphics?i:1):null;if(__res)return __res;}const r=e.createBufferSource();r.buffer=b;`,
+    `if(a<=0)return null;if(window.__trdrMuteSfx&&window.__trdrMuteSfx.has(t))return null;{const mw=window.__trdrMuteWindow;if(mw&&e.currentTime>=mw[0]&&e.currentTime<=mw[1]&&!/^(countdown|go$)/.test(t))return null}const __tpCustom=window.__tpResolveCustomSfx?window.__tpResolveCustomSfx(t):null;if(window.__offlineSfx){const __cb=__tpCustom?__tpCustom.buffer:b;const __co=__tpCustom?__tpCustom.offset:o.offset;const __cl=__tpCustom?__tpCustom.len:o.len;const q={buffer:__cb,offset:__co,length:__cl,gain:a,pan:"minimal"!==${settingsVar}.video.graphics?${sePan}:0,rate:"minimal"!==${settingsVar}.video.graphics?${seRate}:1,time:e.currentTime,stop:Infinity};window.__offlineSfx.push(q);const token={};${seMap}.set(token,{stop:(t=0)=>{q.stop=Math.min(q.stop,t||e.currentTime)}});return token}if(__tpCustom){const __res=window.__tpPlayResolvedSfx?window.__tpPlayResolvedSfx(e,__tpCustom,a,"minimal"!==${settingsVar}.video.graphics?${sePan}:0,"minimal"!==${settingsVar}.video.graphics?${seRate}:1):null;if(__res)return __res;}const r=e.createBufferSource();r.buffer=b;`,
     'sfx_hook'
   );
 
   // 7. Expose AudioContext & track BGM async jobs + decoded cache
   replaceOne(
-    /BgmKill:h,BgmFadeOut:_/,
-    '_context:e,BgmKill:h,BgmFadeOut:_',
+    /BgmKill:(\w+),BgmFadeOut:(\w+)/,
+    (m) => `_context:e,BgmKill:${m[1]},BgmFadeOut:${m[2]}`,
     'bgm_kill_context'
   );
   replaceOne(
@@ -619,18 +654,19 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     'bgm_play_wrap'
   );
   replaceOne(
-    /if\(wa\[t\]\.type===va\.DYNAMIC\)return void async function\(t,s\)/,
-    'if(wa[t].type===va.DYNAMIC)return await async function(t,s)',
+    /if\((\w+)\[t\]\.type===(\w+)\.DYNAMIC\)return void async function\(t,(\w+)\)/,
+    (m) => `if(${m[1]}[t].type===${m[2]}.DYNAMIC)return await async function(t,${m[3]})`,
     'bgm_dyn_await'
   );
+  let bgmFileMap = 's';
   replaceOne(
-    /await d\(t\);const u=await e\.decodeAudioData\(s\.get\(t\)\.slice\(0\)\);/,
-    'await d(t);const u=window.__offlineDecodedBgm?.get(t)??await e.decodeAudioData(s.get(t).slice(0));',
+    /await (\w+)\(t\);const (\w+)=await e\.decodeAudioData\((\w+)\.get\(t\)\.slice\(0\)\)/,
+    (m) => { bgmFileMap = m[3]; return `await ${m[1]}(t);const ${m[2]}=window.__offlineDecodedBgm?.get(t)??await e.decodeAudioData(${m[3]}.get(t).slice(0))`; },
     'bgm_decode_cache'
   );
   replaceOne(
-    /BgmLoadFile:d,BgmSetVolume:/,
-    'BgmLoadFile:d,BgmPreloadDecoded:async t=>{await d(t);const buffers=window.__offlineDecodedBgm??=new Map;if(!buffers.has(t))buffers.set(t,await e.decodeAudioData(s.get(t).slice(0)))},BgmSetVolume:',
+    /BgmLoadFile:(\w+),BgmSetVolume:/,
+    (m) => `BgmLoadFile:${m[1]},BgmPreloadDecoded:async t=>{await ${m[1]}(t);const buffers=window.__offlineDecodedBgm??=new Map;if(!buffers.has(t))buffers.set(t,await e.decodeAudioData(${bgmFileMap}.get(t).slice(0)))},BgmSetVolume:`,
     'bgm_preload'
   );
   replaceOne(
@@ -770,7 +806,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
           const zenithInit =
             `(${gameVar}.__zenithInit={gamemode:e.gamemode,mods:e.replay?.options?.zenith_mods||[]}),` +
             `((e.gamemode==="zenith"||e.gamemode==="zenithex")&&(` +
-            `${audioVar}.BgmPlaySmoothlyWithRandom("zenith"),` +
+            `${audioVar}.BgmPlaySmoothlyWithRandom(${gameVar}.__zenithInit.mods.includes("elf")?"cross-strike-dispatch":"zenith"),` +
             `${audioVar}.BgmDynSetParam("state",2),` +
             `${audioVar}.BgmDynSetParam("isExpert",e.gamemode==="zenithex"||${gameVar}.__zenithInit.mods.includes("expert")?1:0),` +
             `${audioVar}.BgmDynSetParam("isReverse",${gameVar}.__zenithInit.mods.some(mod=>String(mod).endsWith("_reversed"))?1:0),` +
@@ -780,7 +816,8 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
           const zenithStart =
             `;const __zi=${gameVar}.__zenithInit;` +
             `if(__zi&&(__zi.gamemode==="zenith"||__zi.gamemode==="zenithex")){` +
-            `${audioVar}.BgmPlaySmoothlyWithRandom("zenith");` +
+            // Workshop Crafting (1.7.10 "elf" mod) has its own song instead of the dynamic tower music
+            `${audioVar}.BgmPlaySmoothlyWithRandom(__zi.mods.includes("elf")?"cross-strike-dispatch":"zenith");` +
             `${audioVar}.BgmDynSetParam("state",2);` +
             `}else{${audioVar}.BgmPlaySmoothly("shiroi-hyoutan");}`;
           return m[0]
@@ -847,7 +884,8 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   }
 
   for (const [pattern, hook] of [
-    [/function (\w+)\(\)\{if\(\w+\(\),\w+\.handling\.arr=parseFloat\(/g, '__trdrApplySettings'],
+    // 1.7.10 put the Christmas skin swap in front: if(Hc.tetrio_original||(...),Hc.tetrio=...,Ct(),rt.handling...
+    [/function (\w+)\(\)\{if\([^{};]{0,200}?\w+\.handling\.arr=parseFloat\(/g, '__trdrApplySettings'],
     [/function (\w+)\(\)\{if\((\w+)\)\{if\("ultra"!==\w+\.video\.graphics\)return \2\.filters=null/g, '__trdrRebuildFilters'],
   ]) {
     const found = [...source.matchAll(pattern)];
@@ -856,6 +894,13 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     const inject = `window.${hook}=()=>${m[1]}();`;
     source = source.slice(0, m.index) + inject + source.slice(m.index);
   }
+
+  // 1.7.10 bug: a Quick Play replay opened from a file has no record, and the results screen reads
+  // record.extras.zenith.mods for the Workshop "TOYS BUILT" line, which throws and fails the whole load
+  source = source.replace(
+    /([\w$]+)\.extras\.zenith\.mods\.includes\("elf"\)&&([\w$]+)\(([\w$]+),"TOYS BUILT",([\w$]+)\.zenith\.toys_built\)/,
+    (m, r, w, x, u) => `(${r}?${r}.extras.zenith.mods.includes("elf"):null!=${u}.zenith?.toys_built)&&${w}(${x},"TOYS BUILT",${u}.zenith.toys_built)`
+  );
 
   // 18. Pro Mode in replays: TETR.IO hides the big objective number behind the board when watching a
   // replay; show it when Trdr's Pro Mode is on
@@ -871,11 +916,11 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   // 19. Background Music "Blitz": hyper velocity doesn't loop in TETR.IO (Blitz is 2 minutes); the runner
   // names it in window.__trdrLoopTrack so it starts over from the beginning in longer replays
   {
-    const find = 'i.loop=wa[t].loop,i.loopStart=wa[t].loopStart,i.loopEnd=wa[t].loopEnd,';
+    const find = renCode('i.loop=wa[t].loop,i.loopStart=wa[t].loopStart,i.loopEnd=wa[t].loopEnd,');
     if (source.split(find).length === 2) {
       source = source.replace(
         find,
-        'i.loop=wa[t].loop||window.__trdrLoopTrack===t,i.loopStart=window.__trdrLoopTrack===t?0:wa[t].loopStart,i.loopEnd=window.__trdrLoopTrack===t?0:wa[t].loopEnd,'
+        () => renCode('i.loop=wa[t].loop||window.__trdrLoopTrack===t,i.loopStart=window.__trdrLoopTrack===t?0:wa[t].loopStart,i.loopEnd=window.__trdrLoopTrack===t?0:wa[t].loopEnd,')
       );
     } else {
       console.warn('[client-patcher] bgm_loop_track: pattern not found');
@@ -884,14 +929,14 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
 
   // 20. Old Attack Style (Season 1 floating per-clear counter: "3 + 1" or "4" at clear position)
   {
-    const pdKey = 'tp.generic.ns.popup_defense=class extends Qc{';
+    const pdKey = renCode('tp.generic.ns.popup_defense=class extends Qc{');
     const pdIdx = source.indexOf(pdKey);
     if (pdIdx >= 0) {
       // The old client's attack/cancel shouts: SCREEN-blended numbers with a dim SCREEN "shadow" copy that
       // grows (and, for attack, sinks), the old keyframes and easing, and on Ultra the old streak particles.
       // Size, colours, spacing and position stay as tuned against the reference footage. y offsets are the
       // old pivot keyframes turned into movement of the number's centre (old units x1.14 for this size).
-      const oldAtkClass =
+      const oldAtkClass = renCode(
         `tp.generic.ns.old_attack=class extends Qc{` +
         `create(d,off,t={}){` +
         `if("off"===rt.video.actiontext||"some"===rt.video.actiontext)return;` +
@@ -936,13 +981,13 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         `if("ultra"===rt.video.graphics&&window.__trdrOldFX){const kk=zs(Ic.x)*this.parent.ctx.hm.S()/34.875;items.forEach(({txt,k})=>{if("plus"===k)return;const g=txt.getGlobalPosition(new o.Point,!1);window.__trdrOldFX.shout(k,g.x,g.y,kk)})}` +
         `}` +
         `delete(){if(this.activeContainers){for(const c of this.activeContainers)try{c.destroy({children:!0})}catch{}this.activeContainers.clear();}}` +
-        `},`;
+        `},`);
       source = source.slice(0, pdIdx) + oldAtkClass + source.slice(pdIdx);
     }
     // Old Attack Style: the old client's attack sparks (oldAttackFxFactory above) instead of the beam line
     {
-      const vlKey = 'const Vl=(()=>{';
-      const outPat = /Vl\.create\(\{pointA:\[(\w+)\.x,\1\.y\],pointB:\[(\w+)\.pos\.x\+\(Math\.random\(\)-\.5\)\*\(\2\.scale\*zs\(Ic\.x\*(\w+)\.Wh\)\),\2\.pos\.y\+\(Math\.random\(\)-\.5\)\*\(\2\.scale\*zs\(Ic\.x\*\3\.Hh\)\)\],duration:(\w+)\.setoptions\.garbagespeed\/\(\3\.lm\.H\.playbackSpeed\|\|1\)\/60,intensity:(\w+)\*\3\.hm\.H\.holderstate\.cos,layer:\3\.hm\.IsFullMode\(\)\?"front":"sub"\}\)/g;
+      const vlKey = `const ${N.Vl}=(()=>{`;
+      const outPat = renRe(/Vl\.create\(\{pointA:\[(\w+)\.x,\1\.y\],pointB:\[(\w+)\.pos\.x\+\(Math\.random\(\)-\.5\)\*\(\2\.scale\*zs\(Ic\.x\*(\w+)\.Wh\)\),\2\.pos\.y\+\(Math\.random\(\)-\.5\)\*\(\2\.scale\*zs\(Ic\.x\*\3\.Hh\)\)\],duration:(\w+)\.setoptions\.garbagespeed\/\(\3\.lm\.H\.playbackSpeed\|\|1\)\/60,intensity:(\w+)\*\3\.hm\.H\.holderstate\.cos,layer:\3\.hm\.IsFullMode\(\)\?"front":"sub"\}\)/g);
       const outFound = [...source.matchAll(outPat)];
       if (source.split(vlKey).length === 2 && outFound.length === 1) {
         const [all, pt, tgt, game, gsm, lines] = outFound[0];
@@ -952,7 +997,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
           source.slice(outFound[0].index + all.length);
         source = source.replace(
           vlKey,
-          () => `window.__trdrOldFX=(${oldAttackFxFactory.toString()})(()=>o,()=>Hl,()=>rt,(v)=>zs(v),()=>Ic,(...v)=>xc(...v));${vlKey}`
+          () => `window.__trdrOldFX=(${oldAttackFxFactory.toString()})(()=>${N.o},()=>${N.Hl},()=>${N.rt},(v)=>${N.zs}(v),()=>${N.Ic},(...v)=>${N.xc}(...v));${vlKey}`
         );
       } else {
         console.warn('[client-patcher] old_attack_sparks: pattern not found');
@@ -960,13 +1005,13 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     }
     // Old Attack Style: the old layered impending-garbage bar (oldAttackFxFactory "bar")
     {
-      const segUpd = '_updateContents(){Cc(this.container);let e=0;for(const t of this.d.segments.values()){const n=this._getBarHeight(t.size)';
-      const segProg = 'this.d.dirty&&this._updateContents(),["medium","high","ultra"].includes(rt.video.graphics)))for(const t of this.d.segments.values()){if("corruption"';
+      const segUpd = renCode('_updateContents(){Cc(this.container);let e=0;for(const t of this.d.segments.values()){const ');
+      const segProg = renCode('this.d.dirty&&this._updateContents(),["medium","high","ultra"].includes(rt.video.graphics)))for(const t of this.d.segments.values()){if("corruption"');
       if (source.split(segUpd).length === 2 && source.split(segProg).length === 2) {
         source = source.replace(segUpd, () => segUpd.replace('_updateContents(){', '_updateContents(){if(window.__trdrOldAttackStyle&&window.__trdrOldFX)return window.__trdrOldFX.bar.draw(this);'));
         source = source.replace(
           segProg,
-          () => '(window.__trdrOldAttackStyle&&window.__trdrOldFX?window.__trdrOldFX.bar.tick(this,e):(this.d.dirty&&this._updateContents(),["medium","high","ultra"].includes(rt.video.graphics)))))for(const t of this.d.segments.values()){if("corruption"'
+          () => renCode('(window.__trdrOldAttackStyle&&window.__trdrOldFX?window.__trdrOldFX.bar.tick(this,e):(this.d.dirty&&this._updateContents(),["medium","high","ultra"].includes(rt.video.graphics)))))for(const t of this.d.segments.values()){if("corruption"')
         );
       } else {
         console.warn('[client-patcher] old_garbage_bar: pattern not found');
@@ -974,7 +1019,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     }
     // Old Attack Style: old action-text streaks (Ultra) when a TRIPLE / T-SPIN / B2B / COMBO text appears
     {
-      const splEnd = 'e===this.text&&this.delete()}),5e3)}}delete(){this.text&&(this.text.destroy(),this.text=null)}},tp.generic.ns.shout';
+      const splEnd = renCode('e===this.text&&this.delete()}),5e3)}}delete(){this.text&&(this.text.destroy(),this.text=null)}},tp.generic.ns.shout');
       if (source.split(splEnd).length === 2) {
         source = source.replace(splEnd, () => splEnd.replace('5e3)}}delete(){', '5e3)};window.__trdrOldAttackStyle&&window.__trdrOldFX&&this.text&&window.__trdrOldFX.splash(this)}delete(){'));
       } else {
@@ -983,28 +1028,28 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     }
     // Old Attack Style: the B2B background ring with the old client's numbers (200 particles at speed 250)
     {
-      const ringPat = /(\w+)\.hm\.IsFullMode\(\)&&0!==\1\.lm\.H\.soundSkipRate&&Rl\.play\("bgcircle"\),(\w+)\.stats\.btb>1&&/g;
+      const ringPat = renRe(/(\w+)\.hm\.IsFullMode\(\)&&0!==\1\.lm\.H\.soundSkipRate&&Rl\.play\("bgcircle"\),(\w+)\.stats\.btb>1&&/g);
       const ringFound = [...source.matchAll(ringPat)];
       if (ringFound.length === 1) {
         const m = ringFound[0];
-        source = source.slice(0, m.index) + m[0].replace('Rl.play("bgcircle")', 'Rl.play("bgcircle",window.__trdrOldAttackStyle?{amt:200,speed:250}:{})') + source.slice(m.index + m[0].length);
+        source = source.slice(0, m.index) + m[0].replace(`${N.Rl}.play("bgcircle")`, () => `${N.Rl}.play("bgcircle",window.__trdrOldAttackStyle?{amt:200,speed:250}:{})`) + source.slice(m.index + m[0].length);
       } else {
         console.warn('[client-patcher] old_b2b_ring: pattern not found');
       }
     }
-    const bounceKey = 'case"bounce":Tc.animate(';
+    const bounceKey = renCode('case"bounce":Tc.animate(');
     const bounceIdx = source.indexOf(bounceKey);
     if (bounceIdx >= 0) {
       source =
         source.slice(0, bounceIdx) +
-        'case"bounce_fast":Tc.animate(this.text,{0:{y:`${this.options.y}r`,alpha:1,weight:600},.1:{y:this.options.y-10+"r",alpha:1,weight:600},.2:{y:`${this.options.y}r`,alpha:1,weight:600},.52:{y:`${this.options.y}r`,alpha:.95,weight:570},.94:{y:`${this.options.y}r`,alpha:0,weight:0},1:{y:`${this.options.y}r`,alpha:0,weight:0}},6,a(.1,.38,0,.88),(()=>{this.delete()}));break;' +
+        renCode('case"bounce_fast":Tc.animate(this.text,{0:{y:`${this.options.y}r`,alpha:1,weight:600},.1:{y:this.options.y-10+"r",alpha:1,weight:600},.2:{y:`${this.options.y}r`,alpha:1,weight:600},.52:{y:`${this.options.y}r`,alpha:.95,weight:570},.94:{y:`${this.options.y}r`,alpha:0,weight:0},1:{y:`${this.options.y}r`,alpha:0,weight:0}},6,a(.1,.38,0,.88),(()=>{this.delete()}));break;') +
         source.slice(bounceIdx);
     }
-    const fxCombo = 'this.effects.set("combo",new tp.generic.ns.splash(this,{size:60,color:16777215,y:255,animation:"bounce",font_opts:{}}))';
+    const fxCombo = renCode('this.effects.set("combo",new tp.generic.ns.splash(this,{size:60,color:16777215,y:255,animation:"bounce",font_opts:{}}))');
     if (source.split(fxCombo).length === 2) {
       source = source.replace(
         fxCombo,
-        `${fxCombo},this.effects.set("spike",new tp.generic.ns.splash(this,{size:39,color:16767332,y:332,animation:"bounce_fast",font_opts:{}})),this.effects.set("old_attack",new tp.generic.ns.old_attack(this,{}))`
+        () => `${fxCombo},` + renCode(`this.effects.set("spike",new tp.generic.ns.splash(this,{size:39,color:16767332,y:332,animation:"bounce_fast",font_opts:{}})),this.effects.set("old_attack",new tp.generic.ns.old_attack(this,{}))`)
       );
     }
     const atkPat = /!(\w+)\.c\.IsServer\(\)&&\((\w+)\.lastoffensive\.defense&&\1\.hm\.H\.board\.fx\("popup_defense"\)\.create\(\2\.lastoffensive\.defense,\{x:\2\.lastoffensive\.x,y:\2\.lastoffensive\.y,evasive:\1\.iom\.IsLocal\(\)\}\),\2\.lastoffensive\.offence\)\)\{([\s\S]*?)\1\.hm\.H\.board\.fx\("popup_offence"\)\.create\(\2\.spike\.count,\{x:\2\.lastoffensive\.x,y:\2\.lastoffensive\.y,evasive:\1\.iom\.IsLocal\(\)\}\)\}/g;
@@ -1013,7 +1058,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
       const [all, eVar, tVar] = found[0];
       // Old Attack Style spike: the old white dust over the board instead of today's star burst
       const inner = found[0][3].replace(
-        /Rl\.play\("spike_flair",\{x:(\w+)\.x,y:\1\.y,w:(\w+)\.W\*\2\.hm\.S\(\),h:\2\.H\*\2\.hm\.S\(\)\}\)/,
+        /[\w$]+\.play\("spike_flair",\{x:(\w+)\.x,y:\1\.y,w:(\w+)\.W\*\2\.hm\.S\(\),h:\2\.H\*\2\.hm\.S\(\)\}\)/,
         (m) => `(window.__trdrOldAttackStyle&&window.__trdrOldFX?window.__trdrOldFX.spikeDust(${eVar}):${m})`
       );
       const cleanRep = `!${eVar}.c.IsServer()&&(window.__trdrOldAttackStyle?((${tVar}.lastoffensive.defense||${tVar}.lastoffensive.offence)&&(${eVar}.hm.H.board.fx("old_attack")?.create(${tVar}.lastoffensive.defense||0,${tVar}.lastoffensive.offence||0,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,top:${tVar}.lastoffensive.top})),${tVar}.lastoffensive.offence):(${tVar}.lastoffensive.defense&&${eVar}.hm.H.board.fx("popup_defense").create(${tVar}.lastoffensive.defense,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}),${tVar}.lastoffensive.offence))){${inner}(window.__trdrOldAttackStyle?(${tVar}.spike.count>=10&&(${eVar}.hm.H.board.fx("spike")?.create(${tVar}.spike.count+" \\fb3SPIKE"),window.__trdrOldFX?.spikeUltra(${eVar}))):${eVar}.hm.H.board.fx("popup_offence").create(${tVar}.spike.count,{x:${tVar}.lastoffensive.x,y:${tVar}.lastoffensive.y,evasive:${eVar}.iom.IsLocal()}))}`;
