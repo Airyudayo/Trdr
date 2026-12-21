@@ -13,6 +13,9 @@ const autoCheckUpdateCheck = document.getElementById('autoCheckUpdateCheck');
 const showUpToDateToastCheck = document.getElementById('showUpToDateToastCheck');
 const checkUpdateBtn = document.getElementById('checkUpdateBtn');
 const updateCheckStatus = document.getElementById('updateCheckStatus');
+const autoUpdateEngineCheck = document.getElementById('autoUpdateEngineCheck');
+const checkEngineUpdateBtn = document.getElementById('checkEngineUpdateBtn');
+const engineUpdateStatus = document.getElementById('engineUpdateStatus');
 const toastStack = document.getElementById('toastStack');
 const updateToast = document.getElementById('updateToast');
 const updateToastTitle = document.getElementById('updateToastTitle');
@@ -71,6 +74,14 @@ function applyAutoCheckUpdate(enabled) {
 }
 applyAutoCheckUpdate(localStorage.getItem('autoCheckUpdate') !== '0');
 autoCheckUpdateCheck?.addEventListener('change', () => applyAutoCheckUpdate(autoCheckUpdateCheck.checked));
+
+function applyAutoUpdateEngine(enabled) {
+  const on = Boolean(enabled);
+  if (autoUpdateEngineCheck) autoUpdateEngineCheck.checked = on;
+  localStorage.setItem('autoUpdateEngine', on ? '1' : '0');
+}
+applyAutoUpdateEngine(localStorage.getItem('autoUpdateEngine') !== '0');
+autoUpdateEngineCheck?.addEventListener('change', () => applyAutoUpdateEngine(autoUpdateEngineCheck.checked));
 
 function applyShowUpToDateToast(enabled) {
   const on = Boolean(enabled);
@@ -158,6 +169,179 @@ async function runUpdateCheck({ silent = false } = {}) {
 }
 
 checkUpdateBtn?.addEventListener('click', () => runUpdateCheck({ silent: false }));
+
+let engineUpdateRunning = false;
+let engineSetupToast = null; // { el, titleEl, subEl, fillEl, start, smoothed, dismiss }
+function shortEngineHv(hv) {
+  return String(hv || '').split('.')[0] || String(hv || '');
+}
+function engineEtaText(p) {
+  if (!engineSetupToast || p <= 0) return '';
+  const elapsed = (performance.now() - engineSetupToast.start) / 1000;
+  if (p >= 0.995) return ' · finishing…';
+  if (p < 0.04 || elapsed < 2) return ' · estimating…';
+  const raw = (elapsed / p) * (1 - p);
+  engineSetupToast.smoothed = engineSetupToast.smoothed == null ? raw : engineSetupToast.smoothed * 0.8 + raw * 0.2;
+  const left = Math.max(0, Math.round(engineSetupToast.smoothed));
+  return ` · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')} left`;
+}
+function openEngineProgressToast(title, initialSub = 'Starting...') {
+  if (!toastStack) return null;
+  if (engineSetupToast?.dismiss) engineSetupToast.dismiss();
+
+  const el = document.createElement('div');
+  el.className = 'update-toast';
+  el.setAttribute('role', 'status');
+
+  const textWrap = document.createElement('div');
+  textWrap.className = 'update-toast-text';
+  const titleEl = document.createElement('strong');
+  titleEl.textContent = title;
+  const subEl = document.createElement('span');
+  subEl.textContent = initialSub;
+  const bar = document.createElement('div');
+  bar.className = 'engine-toast-bar';
+  const fillEl = document.createElement('div');
+  fillEl.className = 'engine-toast-fill';
+  bar.appendChild(fillEl);
+  textWrap.append(titleEl, subEl, bar);
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'icon-btn';
+  closeBtn.title = 'Dismiss';
+  closeBtn.setAttribute('aria-label', 'Dismiss');
+  closeBtn.textContent = '✕';
+
+  el.append(textWrap, closeBtn);
+  toastStack.appendChild(el);
+  void el.offsetWidth;
+  el.classList.add('is-visible');
+
+  let timer = null;
+  const dismiss = (delayMs = 0) => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (delayMs > 0) {
+      timer = setTimeout(() => {
+        el.classList.remove('is-visible');
+      }, delayMs);
+    } else {
+      el.classList.remove('is-visible');
+    }
+  };
+  closeBtn.addEventListener('click', () => dismiss(0));
+  el.addEventListener('transitionend', (e) => {
+    if (e.propertyName === 'transform' && !el.classList.contains('is-visible')) {
+      el.remove();
+    }
+  });
+
+  engineSetupToast = {
+    el,
+    titleEl,
+    subEl,
+    fillEl,
+    start: performance.now(),
+    smoothed: null,
+    dismiss,
+  };
+  return engineSetupToast;
+}
+function updateEngineProgressToast(data) {
+  if (!engineSetupToast) return;
+  const p = typeof data?.progress === 'number' ? Math.max(0, Math.min(1, data.progress)) : null;
+  const pct = p !== null ? Math.round(p * 100) : null;
+  if (p !== null) engineSetupToast.fillEl.style.width = `${pct}%`;
+  const stage = data?.stage || 'Installing TETR.IO engine...';
+  const pctPart = pct !== null ? `${pct}%${engineEtaText(p)}` : '';
+  engineSetupToast.subEl.textContent = pctPart ? `${stage} (${pctPart})` : stage;
+}
+async function runEngineSetup({ title = 'Installing TETR.IO Engine', initialSub = 'Connecting to https://tetr.io...', replayPath = selectedReplayPath } = {}) {
+  const toast = openEngineProgressToast(title, initialSub);
+  try {
+    await window.api.setupClient(replayPath);
+    const st = await window.api.getClientStatus().catch(() => null);
+    const verShort = shortEngineHv(st?.version);
+    if (toast && engineSetupToast === toast) {
+      toast.titleEl.textContent = 'TETR.IO Engine Ready';
+      toast.subEl.textContent = verShort
+        ? `Installation complete (100%) · Version ${verShort}`
+        : 'Installation complete (100%)';
+      toast.fillEl.style.width = '100%';
+      toast.dismiss(4200);
+      engineSetupToast = null;
+    }
+    return st;
+  } catch (err) {
+    if (toast && engineSetupToast === toast) {
+      toast.titleEl.textContent = 'Engine Setup Failed';
+      toast.subEl.textContent = String(err?.message || err);
+      toast.dismiss(6000);
+      engineSetupToast = null;
+    }
+    throw err;
+  }
+}
+async function runEngineUpdateCheck({ silent = false, autoUpdate = true } = {}) {
+  if (!window.api?.checkEngineUpdate || engineUpdateRunning) return;
+  engineUpdateRunning = true;
+  if (checkEngineUpdateBtn) checkEngineUpdateBtn.disabled = true;
+  if (!silent && engineUpdateStatus) engineUpdateStatus.textContent = 'Checking TETR.IO...';
+  try {
+    const res = await window.api.checkEngineUpdate();
+    const latestShort = shortEngineHv(res?.latestVersion);
+    const curShort = shortEngineHv(res?.currentVersion);
+    if (!res?.ready && silent) {
+      if (engineUpdateStatus) engineUpdateStatus.textContent = 'Setup needed';
+      return;
+    }
+    if (res?.hasUpdate) {
+      if (engineUpdateStatus) {
+        engineUpdateStatus.textContent = res.ready
+          ? `Update available (${curShort || '?'} → ${latestShort})`
+          : `Setup needed (${latestShort})`;
+      }
+      if (autoUpdate && !busy && !queueRunning) {
+        busy = true;
+        updateButtons();
+        openFolderBtn.classList.add('hidden');
+        if (engineUpdateStatus) engineUpdateStatus.textContent = `Updating to ${latestShort}...`;
+        try {
+          await runEngineSetup({
+            title: `Updating TETR.IO Engine (${latestShort})`,
+            initialSub: 'Preparing update...',
+            replayPath: selectedReplayPath,
+          });
+          await refreshClientStatus();
+          statusText.textContent = `TETR.IO engine updated (${latestShort}).`;
+          if (engineUpdateStatus) engineUpdateStatus.textContent = `Up to date (${latestShort})`;
+        } catch (err) {
+          statusText.textContent = `Engine update failed: ${err?.message || err}`;
+          if (engineUpdateStatus) engineUpdateStatus.textContent = `Update failed: ${err?.message || err}`;
+        } finally {
+          busy = false;
+          updateButtons();
+        }
+      }
+    } else {
+      if (engineUpdateStatus) engineUpdateStatus.textContent = `Up to date (${latestShort || curShort})`;
+      if (!silent) {
+        showCornerNotice('TETR.IO Engine Up to Date', `Latest build: ${latestShort || curShort}`);
+      }
+    }
+  } catch (err) {
+    if (!silent && engineUpdateStatus) {
+      engineUpdateStatus.textContent = `Check failed: ${err?.message || err}`;
+    }
+  } finally {
+    engineUpdateRunning = false;
+    if (checkEngineUpdateBtn) checkEngineUpdateBtn.disabled = false;
+  }
+}
+checkEngineUpdateBtn?.addEventListener('click', () => runEngineUpdateCheck({ silent: false, autoUpdate: true }));
 function showCornerNotice(title, sub, durationMs = 4200) {
   if (!toastStack) return;
   const flipToastStack = (mutate) => {
@@ -227,6 +411,9 @@ updateToastOpenBtn?.addEventListener('click', () => window.api?.openExternal?.(l
 updateToastCloseBtn?.addEventListener('click', () => hideUpdateToast());
 setTimeout(() => {
   if (autoCheckUpdateCheck?.checked) runUpdateCheck({ silent: true });
+  if (autoUpdateEngineCheck?.checked && !welcomeModal?.classList.contains('open')) {
+    runEngineUpdateCheck({ silent: true, autoUpdate: true });
+  }
 }, 1500);
 
 // Tab switching with a directional slide: the new page enters from below when the
@@ -1589,10 +1776,16 @@ async function refreshClientStatus() {
     clientBadge.textContent = 'Engine Ready';
     clientBadge.className = 'badge badge-ok';
     engineState = 'ok';
+    if (engineUpdateStatus && status.version && !engineUpdateRunning) {
+      engineUpdateStatus.textContent = `Current version: ${shortEngineHv(status.version)}`;
+    }
   } else {
     clientBadge.textContent = 'Setup Needed';
     clientBadge.className = 'badge badge-warn';
     engineState = 'error';
+    if (engineUpdateStatus && !engineUpdateRunning) {
+      engineUpdateStatus.textContent = 'Setup needed';
+    }
   }
   updateStatusDot();
 }
@@ -1664,7 +1857,11 @@ welcomeSetupBtn?.addEventListener('click', async () => {
   welcomeSetupBtn.disabled = true;
   setWelcomeEngine('Setting up...', false);
   try {
-    await window.api.setupClient(selectedReplayPath);
+    await runEngineSetup({
+      title: 'Installing TETR.IO Engine',
+      initialSub: 'Downloading client...',
+      replayPath: selectedReplayPath,
+    });
     await refreshClientStatus();
     statusText.textContent = 'TETR.IO engine cached successfully.';
   } catch (err) {
@@ -3111,6 +3308,7 @@ window.api.onProgress((data) => {
     handleClipProgress(data);
     return;
   }
+  if (engineSetupToast) updateEngineProgressToast(data);
   if (data.encoder) encoderBadge.textContent = data.encoder.toUpperCase();
   if (data.stage) statusText.textContent = data.stage;
   if (typeof data.progress === 'number') {
@@ -3135,7 +3333,11 @@ setupBtn.addEventListener('click', async () => {
   updateButtons();
   openFolderBtn.classList.add('hidden');
   try {
-    await window.api.setupClient(selectedReplayPath);
+    await runEngineSetup({
+      title: setupBtn.textContent === 'Update' ? 'Updating TETR.IO Engine' : 'Installing TETR.IO Engine',
+      initialSub: 'Connecting to https://tetr.io...',
+      replayPath: selectedReplayPath,
+    });
     await refreshClientStatus();
     statusText.textContent = 'TETR.IO engine cached successfully.';
   } catch (err) {

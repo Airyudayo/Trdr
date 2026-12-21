@@ -74,6 +74,21 @@ h1 { margin: 0; font-size: 13px; font-weight: 600; }
   font-size: 11px;
   color: var(--muted);
 }
+.engine-toast-bar {
+  margin-top: 5px;
+  width: 240px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.engine-toast-fill {
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
 .top-actions { margin-top: auto; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 4px; }
 .tab-panel { display: none; grid-column: 2; grid-row: 2; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 8px 24px 24px; }
 .tab-panel.active, .tab-panel.leaving { display: block; }

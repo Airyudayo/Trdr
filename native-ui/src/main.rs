@@ -79,6 +79,7 @@ const INIT_SCRIPT: &str = r#"
     openFolder: (filePath) => invoke('openFolder', { filePath }),
     openExternal: (url) => invoke('openExternal', { url }),
     checkUpdate: () => invoke('checkUpdate'),
+    checkEngineUpdate: () => invoke('checkEngineUpdate'),
     windowAction: (action) => invoke('windowAction', { action }),
     onProgress: (cb) => {
       progressListeners.add(cb);
@@ -369,12 +370,14 @@ fn handle_ipc_request(
     match method {
         "getClientStatus" => {
             let ready = replay::is_client_ready(&cache_dir);
+            let version = replay::get_cached_engine_version(&cache_dir);
             send_resolve(
                 &proxy,
                 id,
                 true,
                 json!({
                     "ready": ready,
+                    "version": version,
                     "cacheDir": cache_dir.to_string_lossy(),
                 }),
             );
@@ -734,6 +737,13 @@ fn handle_ipc_request(
                     },
                     Err(e) => send_resolve(&proxy, id, false, Value::String(format!("Request failed: {}", e))),
                 }
+            });
+        }
+        "checkEngineUpdate" => {
+            let cache_c = cache_dir.clone();
+            std::thread::spawn(move || match replay::check_engine_update(&cache_c) {
+                Ok(res) => send_resolve(&proxy, id, true, res),
+                Err(err) => send_resolve(&proxy, id, false, Value::String(err)),
             });
         }
         "windowAction" => {

@@ -656,3 +656,40 @@ pub fn get_player_mini(user_id: &str) -> Result<Value, String> {
     }))
 }
 
+fn extract_hv(text: &str) -> Option<String> {
+    let idx = text.find("?hv=").or_else(|| text.find("&hv="))?;
+    let rest = &text[idx + 4..];
+    let end = rest
+        .find(|c: char| c == '"' || c == '\'' || c == '&' || c == '<' || c == '>' || c.is_whitespace())
+        .unwrap_or(rest.len());
+    let hv = rest[..end].trim();
+    if hv.is_empty() { None } else { Some(hv.to_string()) }
+}
+
+pub fn get_cached_engine_version(cache_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(cache_dir.join("manifest.json")).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let game = v.get("game").and_then(|g| g.as_str())?;
+    extract_hv(game)
+}
+
+pub fn check_engine_update(cache_dir: &Path) -> Result<Value, String> {
+    let ready = is_client_ready(cache_dir);
+    let current = get_cached_engine_version(cache_dir);
+    let resp = ureq::get("https://tetr.io/")
+        .set("User-Agent", &format!("Trdr/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(10))
+        .call()
+        .map_err(|e| format!("Failed to reach tetr.io: {e}"))?;
+    let html = resp.into_string().map_err(|e| format!("Failed to read tetr.io response: {e}"))?;
+    let latest = extract_hv(&html)
+        .ok_or_else(|| "Could not determine live TETR.IO engine version.".to_string())?;
+    let has_update = !ready || current.as_deref() != Some(latest.as_str());
+    Ok(serde_json::json!({
+        "ready": ready,
+        "currentVersion": current,
+        "latestVersion": latest,
+        "hasUpdate": has_update,
+    }))
+}
+
