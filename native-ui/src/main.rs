@@ -80,6 +80,9 @@ const INIT_SCRIPT: &str = r#"
     openExternal: (url) => invoke('openExternal', { url }),
     checkUpdate: () => invoke('checkUpdate'),
     checkEngineUpdate: () => invoke('checkEngineUpdate'),
+    getAudioDuration: (source) => invoke('getAudioDuration', { source }),
+    clearMusicCache: () => invoke('clearMusicCache'),
+    setClearMusicOnExit: (enabled) => invoke('setClearMusicOnExit', { enabled }),
     windowAction: (action) => invoke('windowAction', { action }),
     onProgress: (cb) => {
       progressListeners.add(cb);
@@ -130,6 +133,7 @@ fn parse_render_job(opts: &Value) -> RenderJob {
         show_now_playing: opts.get("showNowPlaying").and_then(|b| b.as_bool()).unwrap_or(false),
         show_scoreboard: opts.get("showScoreboard").and_then(|b| b.as_bool()).unwrap_or(true),
         show_winner_screen: opts.get("showWinnerScreen").and_then(|b| b.as_bool()).unwrap_or(true),
+        show_finish_game: opts.get("showFinishGame").and_then(|b| b.as_bool()).unwrap_or(true),
         show_result_screen: opts.get("showResultScreen").and_then(|b| b.as_bool()).unwrap_or(true),
         show_header: opts.get("showHeader").and_then(|b| b.as_bool()).unwrap_or(false),
         split_rounds: opts.get("splitRounds").and_then(|b| b.as_bool()).unwrap_or(false),
@@ -352,6 +356,8 @@ fn serve_clip(req: &wry::http::Request<Vec<u8>>) -> Response<Cow<'static, [u8]>>
         .body(Cow::Owned(data))
         .unwrap()
 }
+
+static CLEAR_MUSIC_ON_EXIT: AtomicBool = AtomicBool::new(true);
 
 fn handle_ipc_request(
     req_str: &str,
@@ -746,6 +752,30 @@ fn handle_ipc_request(
                 Err(err) => send_resolve(&proxy, id, false, Value::String(err)),
             });
         }
+        "getAudioDuration" => {
+            let source = args
+                .get("source")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let cache_c = cache_dir.clone();
+            std::thread::spawn(move || match replay::get_audio_duration(&source, &cache_c) {
+                Ok(res) => send_resolve(&proxy, id, true, res),
+                Err(err) => send_resolve(&proxy, id, false, Value::String(err)),
+            });
+        }
+        "clearMusicCache" => {
+            let cache_c = cache_dir.clone();
+            std::thread::spawn(move || match replay::clear_music_cache(&cache_c) {
+                Ok(res) => send_resolve(&proxy, id, true, res),
+                Err(err) => send_resolve(&proxy, id, false, Value::String(err)),
+            });
+        }
+        "setClearMusicOnExit" => {
+            let enabled = args.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true);
+            CLEAR_MUSIC_ON_EXIT.store(enabled, Ordering::Relaxed);
+            send_resolve(&proxy, id, true, json!({ "enabled": enabled }));
+        }
         "windowAction" => {
             let action = args
                 .get("action")
@@ -862,6 +892,9 @@ fn main() -> wry::Result<()> {
                     }
                 }
                 stop_clip_server();
+                if CLEAR_MUSIC_ON_EXIT.load(Ordering::Relaxed) {
+                    let _ = replay::clear_music_cache(&cache_dir);
+                }
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(ue) => match ue {
@@ -919,6 +952,9 @@ fn main() -> wry::Result<()> {
                             }
                         }
                                 stop_clip_server();
+                        if CLEAR_MUSIC_ON_EXIT.load(Ordering::Relaxed) {
+                            let _ = replay::clear_music_cache(&cache_dir);
+                        }
                         *control_flow = ControlFlow::Exit;
                     }
                     _ => {}

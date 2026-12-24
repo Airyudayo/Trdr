@@ -693,3 +693,207 @@ pub fn check_engine_update(cache_dir: &Path) -> Result<Value, String> {
     }))
 }
 
+fn is_music_cache_file(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "mp3" | "ogg" | "wav" | "flac" | "m4a" | "aac" | "opus" | "webm" | "title" | "part"
+    )
+}
+
+pub fn clear_music_cache(cache_dir: &Path) -> Result<Value, String> {
+    let media_dir = cache_dir.join("custom-media");
+    if !media_dir.exists() {
+        return Ok(serde_json::json!({ "files": 0, "bytes": 0 }));
+    }
+    let mut files: u64 = 0;
+    let mut bytes: u64 = 0;
+    let entries = fs::read_dir(&media_dir)
+        .map_err(|e| format!("Failed to read music cache directory: {e}"))?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() || !is_music_cache_file(&p) {
+            continue;
+        }
+        let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if fs::remove_file(&p).is_ok() {
+            files += 1;
+            bytes += len;
+        }
+    }
+    Ok(serde_json::json!({ "files": files, "bytes": bytes }))
+}
+
+fn find_bin_in_cache_or_path(cache_dir: &Path, base_name: &str) -> Vec<PathBuf> {
+    let exe = if cfg!(windows) {
+        format!("{base_name}.exe")
+    } else {
+        base_name.to_string()
+    };
+    let mut out = Vec::new();
+    if let Some(parent) = cache_dir.parent() {
+        let p = parent.join("bin").join(&exe);
+        if p.is_file() {
+            out.push(p);
+        }
+    }
+    out.push(PathBuf::from(exe));
+    out
+}
+
+fn parse_ffmpeg_duration(stderr: &str) -> Option<f64> {
+    let idx = stderr.find("Duration:")?;
+    let rest = stderr[idx + 9..].trim_start();
+    let tok = rest.split([',', ' ', '\r', '\n']).next()?;
+    let mut parts = tok.split(':');
+    let h: f64 = parts.next()?.parse().ok()?;
+    let m: f64 = parts.next()?.parse().ok()?;
+    let s: f64 = parts.next()?.parse().ok()?;
+    let total = h * 3600.0 + m * 60.0 + s;
+    if total.is_finite() && total > 0.0 {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn probe_target_duration(target: &str, cache_dir: &Path) -> Option<f64> {
+    for ffprobe in find_bin_in_cache_or_path(cache_dir, "ffprobe") {
+        if let Ok(out) = std::process::Command::new(&ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                target,
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let s = String::from_utf8_lossy(&out.stdout);
+                if let Ok(d) = s.trim().parse::<f64>() {
+                    if d.is_finite() && d > 0.0 {
+                        return Some(d);
+                    }
+                }
+            }
+        }
+    }
+    for ffmpeg in find_bin_in_cache_or_path(cache_dir, "ffmpeg") {
+        if let Ok(out) = std::process::Command::new(&ffmpeg)
+            .args(["-hide_banner", "-i", target])
+            .output()
+        {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if let Some(d) = parse_ffmpeg_duration(&stderr) {
+                return Some(d);
+            }
+        }
+    }
+    None
+}
+
+fn probe_file_duration(file_path: &Path, cache_dir: &Path) -> Option<f64> {
+    if !file_path.is_file() {
+        return None;
+    }
+    probe_target_duration(&file_path.to_string_lossy(), cache_dir)
+}
+
+fn extract_youtube_length_seconds(html: &str) -> Option<f64> {
+    let key = "\"lengthSeconds\":\"";
+    let idx = html.find(key)?;
+    let rest = &html[idx + key.len()..];
+    let end = rest.find('"')?;
+    let secs: f64 = rest[..end].parse().ok()?;
+    if secs.is_finite() && secs > 0.0 {
+        Some(secs)
+    } else {
+        None
+    }
+}
+
+fn fetch_youtube_duration(url: &str) -> Option<f64> {
+    if !url.contains("youtube.com/") && !url.contains("youtu.be/") && !url.contains("music.youtube.com/") {
+        return None;
+    }
+    let resp = ureq::get(url)
+        .set("User-Agent", "Mozilla/5.0")
+        .timeout(Duration::from_secs(10))
+        .call()
+        .ok()?;
+    let html = resp.into_string().ok()?;
+    extract_youtube_length_seconds(&html)
+}
+
+fn parse_duration_text(txt: &str) -> Option<f64> {
+    for line in txt.lines().rev() {
+        let t = line.trim();
+        if let Ok(d) = t.parse::<f64>() {
+            if d.is_finite() && d > 0.0 {
+                return Some(d);
+            }
+        }
+        let parts: Vec<&str> = t.split(':').collect();
+        if parts.len() == 2 || parts.len() == 3 {
+            if let Ok(nums) = parts
+                .iter()
+                .map(|p| p.parse::<f64>())
+                .collect::<Result<Vec<_>, _>>()
+            {
+                let total = if nums.len() == 2 {
+                    nums[0] * 60.0 + nums[1]
+                } else {
+                    nums[0] * 3600.0 + nums[1] * 60.0 + nums[2]
+                };
+                if total.is_finite() && total > 0.0 {
+                    return Some(total);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn get_audio_duration(source: &str, cache_dir: &Path) -> Result<Value, String> {
+    let raw = source.trim();
+    if raw.is_empty() {
+        return Ok(serde_json::json!({ "duration": Value::Null }));
+    }
+    let is_url = raw.starts_with("http://") || raw.starts_with("https://");
+    let duration = if is_url {
+        // 1. Try fast YouTube metadata extraction directly from HTML
+        let mut found = fetch_youtube_duration(raw);
+        // 2. Try yt-dlp (cached bin first, then PATH)
+        if found.is_none() {
+            for bin in find_bin_in_cache_or_path(cache_dir, "yt-dlp") {
+                if let Ok(out) = std::process::Command::new(&bin)
+                    .args(["--no-playlist", "--no-warnings", "--print", "duration", raw])
+                    .output()
+                {
+                    if out.status.success() {
+                        let txt = String::from_utf8_lossy(&out.stdout);
+                        found = parse_duration_text(&txt);
+                        if found.is_some() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // 3. Fallback: direct audio URL via ffprobe/ffmpeg
+        if found.is_none() {
+            found = probe_target_duration(raw, cache_dir);
+        }
+        found
+    } else {
+        let local = raw.strip_prefix("file://").unwrap_or(raw);
+        probe_file_duration(Path::new(local), cache_dir)
+    };
+    Ok(serde_json::json!({ "duration": duration }))
+}
+

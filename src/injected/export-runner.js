@@ -13,6 +13,7 @@ window.__runReplayExport = async function ({
   showHeader = false,
   showScoreboard = true,
   showWinnerScreen = true,
+  showFinishGame = true,
   showResultScreen = true,
   scoreboard = null,
   players = [],
@@ -1662,6 +1663,32 @@ window.__runReplayExport = async function ({
         const scoredSide = prevScores ? (scores.s1 > prevScores.s1 ? 1 : scores.s2 > prevScores.s2 ? 2 : 0) : 0;
         // Last round: show the final score 1 s after the KO, like a normal round change
         const sinceKo = koFrame >= 0 ? (i - koFrame) / fps : -1;
+        // Slide top scoreboard up smoothly when Round Score Screen appears, and glide back down when it finishes
+        let sbOffsetY = 0;
+        let sbAlpha = 1;
+        if (roundScoreRun) {
+          const tRs = (i - roundScoreRun.startI) / fps;
+          const hk = height / 1080;
+          const hideY = -140 * hk;
+          const easeInOutSine = (u) => -(Math.cos(Math.PI * Math.max(0, Math.min(1, u))) - 1) / 2;
+          const easeInOutCubic = (u) => {
+            const c = Math.max(0, Math.min(1, u));
+            return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+          };
+          const easeOutQuart = (u) => 1 - Math.pow(1 - Math.max(0, Math.min(1, u)), 4);
+          if (tRs >= 0 && tRs < 0.65) {
+            const u = tRs / 0.65;
+            sbOffsetY = hideY * easeInOutCubic(u);
+            sbAlpha = 1 - easeInOutSine(u);
+          } else if (tRs >= 0.65 && tRs < 4.25) {
+            sbOffsetY = hideY;
+            sbAlpha = 0;
+          } else if (tRs >= 4.25 && tRs < 5.0) {
+            const u = (tRs - 4.25) / 0.75;
+            sbOffsetY = hideY * (1 - easeOutQuart(u));
+            sbAlpha = easeInOutSine(u);
+          }
+        }
         if (shouldShowWinnerScreen && scoreboard.final && sinceKo >= 1) {
           finalFlashOffset = sinceKo - 1 + 1 / fps;
           drawMatchScoreboard({
@@ -1669,11 +1696,13 @@ window.__runReplayExport = async function ({
             s2: scoreboard.final.s2,
             flashSide: scoreboard.final.winnerSide,
             flashElapsedSec: sinceKo - 1,
+            offsetY: sbOffsetY,
+            alpha: sbAlpha,
           });
         } else if (roundScreen && autoNext && !isFinalRound && !clip && koFrame >= 0 && sinceKo >= SS_START) {
           // Round Score Screen: the bar shows the new score as soon as the score screen appears (no flash)
           const nx = scoreboard.perRound?.[roundNum] || scores;
-          drawMatchScoreboard({ s1: nx.s1, s2: nx.s2, flashSide: 0 });
+          drawMatchScoreboard({ s1: nx.s1, s2: nx.s2, flashSide: 0, offsetY: sbOffsetY, alpha: sbAlpha });
         } else {
           drawMatchScoreboard({
             s1: scores.s1,
@@ -1682,6 +1711,8 @@ window.__runReplayExport = async function ({
             // mid-match (or jumps over rounds) shows the score as it stands, without a flash
             flashSide: skipFlashThisRound || targetRounds[rIdx - 1] !== roundNum - 1 ? 0 : scoredSide,
             flashElapsedSec: i / fps,
+            offsetY: sbOffsetY,
+            alpha: sbAlpha,
           });
         }
       }
@@ -1768,6 +1799,53 @@ window.__runReplayExport = async function ({
         drawProfileCard(loadedProfiles[0], 0);
         if (isTwo) {
           drawProfileCard(loadedProfiles[1], 1);
+        }
+      }
+
+      // TETR.IO shout overlays: "FINISH" when a round completes, "GAME!" when the match ends
+      // Drawn before Round Score Screen so FINISH sits behind it.
+      if (showFinishGame && koFrame >= 0) {
+        const sinceKo = (i - koFrame) / fps;
+        const isMatchEnd = !singleplayer && isFinalRound;
+        const shoutText = isMatchEnd ? 'GAME!' : 'FINISH';
+        const shoutDur = isMatchEnd ? 3.0 : 5.0;
+        if (sinceKo >= 0 && sinceKo < shoutDur) {
+          const pRaw = sinceKo / shoutDur;
+          // CSS ease-out approximation
+          const p = 1 - Math.pow(1 - Math.max(0, Math.min(1, pRaw)), 2.2);
+          let alpha, sc, bright;
+          if (p <= 0.1) {
+            const u = p / 0.1;
+            alpha = u;
+            sc = 1 + 0.3 * u;
+            bright = 4 - 2.5 * u;
+          } else {
+            const u = (p - 0.1) / 0.9;
+            alpha = 1 - u;
+            sc = 1.3 - 0.2 * u;
+            bright = 1.5 - 0.5 * u;
+          }
+          if (alpha > 0.005) {
+            const fontSize = Math.round(isMatchEnd ? width * 0.08 : height * 0.09);
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.translate(width / 2, height / 2);
+            ctx.scale(sc, sc);
+            ctx.font = `900 ${fontSize}px ${font}`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            if (bright > 1.05) ctx.filter = `brightness(${Math.min(bright, 2.2).toFixed(2)})`;
+            ctx.shadowColor = '#ffa200';
+            ctx.shadowBlur = Math.round(32 * (height / 1080));
+            ctx.lineJoin = 'round';
+            ctx.miterLimit = 2;
+            ctx.lineWidth = Math.max(2, fontSize * 0.04);
+            ctx.strokeStyle = '#ffff00';
+            ctx.fillStyle = '#ffa200';
+            ctx.strokeText(shoutText, 0, 0);
+            ctx.fillText(shoutText, 0, 0);
+            ctx.restore();
+          }
         }
       }
 

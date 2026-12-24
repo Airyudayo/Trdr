@@ -175,6 +175,10 @@
                 <input id="winnerScreenCheck" type="checkbox" checked />
                 <span>Show Winner Screen</span>
               </label>
+              <label id="finishGameLabel" class="check" title="Show TETR.IO's FINISH shout after each round and GAME! at match end">
+                <input id="finishGameCheck" type="checkbox" checked />
+                <span>Show FINISH / GAME! Screen</span>
+              </label>
               <label id="roundScoreLabel" class="check" title="TETR.IO's big score screen between rounds (multiplayer replays)">
                 <input id="roundScoreCheck" type="checkbox" />
                 <span>Round Score Screen</span>
@@ -438,6 +442,7 @@
                   <button id="clearCustomBgmBtn" type="button" class="btn btn-secondary">Clear</button>
                 </div>
                 <div id="customBgmPlaylist" class="bgm-playlist hidden"></div>
+                <div id="customBgmTotal" class="muted hidden" style="font-size: 12px; margin-top: 4px;"></div>
               </div>
             </div>
           </section>
@@ -946,6 +951,20 @@
           <div class="input-row" style="margin-top: 8px;">
             <span id="engineUpdateStatus" class="muted" style="flex: 1; font-size: 12px;">Not checked yet</span>
             <button id="checkEngineUpdateBtn" type="button" class="btn btn-secondary btn-sm">Check Engine Update</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-group">
+        <h3>Custom Music Cache</h3>
+        <div class="field">
+          <label class="check">
+            <input id="clearMusicOnExitCheck" type="checkbox" checked />
+            <span>Clear cached custom music on exit</span>
+          </label>
+          <div class="input-row" style="margin-top: 8px;">
+            <span id="musicCacheStatus" class="muted" style="flex: 1; font-size: 12px;">Cached music is cleared when closing Trdr</span>
+            <button id="clearMusicCacheBtn" type="button" class="btn btn-secondary btn-sm">Clear Music Cache</button>
           </div>
         </div>
       </section>

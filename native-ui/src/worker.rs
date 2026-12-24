@@ -40,6 +40,7 @@ pub struct RenderJob {
     pub show_now_playing: bool,
     pub show_scoreboard: bool,
     pub show_winner_screen: bool,
+    pub show_finish_game: bool,
     pub show_result_screen: bool,
     pub show_header: bool,
     pub split_rounds: bool,
@@ -296,6 +297,7 @@ fn render_args(job: RenderJob) -> Vec<String> {
     args.push(if job.show_now_playing { "--now-playing" } else { "--no-now-playing" }.to_string());
     args.push(if job.show_scoreboard { "--scoreboard" } else { "--no-scoreboard" }.to_string());
     args.push(if job.show_winner_screen { "--winner-screen" } else { "--no-winner-screen" }.to_string());
+    args.push(if job.show_finish_game { "--finish-game" } else { "--no-finish-game" }.to_string());
     args.push(if job.show_result_screen { "--result-screen" } else { "--no-result-screen" }.to_string());
     if job.show_header {
         args.push("--header".to_string());

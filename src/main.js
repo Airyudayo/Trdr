@@ -45,6 +45,7 @@ function parseCliArgs(argv) {
     header: false,
     scoreboard: true,
     winnerScreen: true,
+    finishGame: true,
     resultScreen: true,
     splitRounds: false,
     roundScreen: false,
@@ -103,6 +104,8 @@ function parseCliArgs(argv) {
     else if (a === '--scoreboard') opts.scoreboard = true;
     else if (a === '--no-winner-screen') opts.winnerScreen = false;
     else if (a === '--winner-screen') opts.winnerScreen = true;
+    else if (a === '--no-finish-game') opts.finishGame = false;
+    else if (a === '--finish-game') opts.finishGame = true;
     else if (a === '--no-result-screen') opts.resultScreen = false;
     else if (a === '--result-screen') opts.resultScreen = true;
     else if (a === '--header') opts.header = true;
@@ -254,6 +257,7 @@ Options:
     showHeader: opts.header,
     showScoreboard: opts.scoreboard,
     showWinnerScreen: opts.winnerScreen,
+    showFinishGame: opts.finishGame,
     showResultScreen: opts.resultScreen,
     splitRounds: opts.clip ? false : opts.splitRounds,
     roundScreen: opts.clip ? false : opts.roundScreen,

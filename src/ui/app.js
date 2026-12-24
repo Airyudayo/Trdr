@@ -16,6 +16,9 @@ const updateCheckStatus = document.getElementById('updateCheckStatus');
 const autoUpdateEngineCheck = document.getElementById('autoUpdateEngineCheck');
 const checkEngineUpdateBtn = document.getElementById('checkEngineUpdateBtn');
 const engineUpdateStatus = document.getElementById('engineUpdateStatus');
+const clearMusicOnExitCheck = document.getElementById('clearMusicOnExitCheck');
+const clearMusicCacheBtn = document.getElementById('clearMusicCacheBtn');
+const musicCacheStatus = document.getElementById('musicCacheStatus');
 const toastStack = document.getElementById('toastStack');
 const updateToast = document.getElementById('updateToast');
 const updateToastTitle = document.getElementById('updateToastTitle');
@@ -82,6 +85,40 @@ function applyAutoUpdateEngine(enabled) {
 }
 applyAutoUpdateEngine(localStorage.getItem('autoUpdateEngine') !== '0');
 autoUpdateEngineCheck?.addEventListener('change', () => applyAutoUpdateEngine(autoUpdateEngineCheck.checked));
+
+function applyClearMusicOnExit(enabled) {
+  const on = Boolean(enabled);
+  if (clearMusicOnExitCheck) clearMusicOnExitCheck.checked = on;
+  localStorage.setItem('clearMusicOnExit', on ? '1' : '0');
+  window.api?.setClearMusicOnExit?.(on);
+  if (musicCacheStatus) {
+    musicCacheStatus.textContent = on
+      ? 'Cached music is cleared when closing Trdr'
+      : 'Cached music is kept between sessions';
+  }
+}
+applyClearMusicOnExit(localStorage.getItem('clearMusicOnExit') !== '0');
+clearMusicOnExitCheck?.addEventListener('change', () => applyClearMusicOnExit(clearMusicOnExitCheck.checked));
+clearMusicCacheBtn?.addEventListener('click', async () => {
+  if (!window.api?.clearMusicCache) return;
+  clearMusicCacheBtn.disabled = true;
+  if (musicCacheStatus) musicCacheStatus.textContent = 'Clearing music cache...';
+  try {
+    const res = await window.api.clearMusicCache();
+    const files = Number(res?.files) || 0;
+    const bytes = Number(res?.bytes) || 0;
+    if (files === 0) {
+      if (musicCacheStatus) musicCacheStatus.textContent = 'Music cache is already empty';
+    } else {
+      const mb = (bytes / (1024 * 1024)).toFixed(2);
+      if (musicCacheStatus) musicCacheStatus.textContent = `Cleared ${files} file${files === 1 ? '' : 's'} (${mb} MB)`;
+    }
+  } catch (err) {
+    if (musicCacheStatus) musicCacheStatus.textContent = `Clear failed: ${err?.message || err}`;
+  } finally {
+    clearMusicCacheBtn.disabled = false;
+  }
+});
 
 function applyShowUpToDateToast(enabled) {
   const on = Boolean(enabled);
@@ -632,6 +669,7 @@ const scoreboardCheck = document.getElementById('scoreboardCheck');
 const scoreboardLabel = document.getElementById('scoreboardLabel');
 const winnerScreenCheck = document.getElementById('winnerScreenCheck');
 const winnerScreenLabel = document.getElementById('winnerScreenLabel');
+const finishGameCheck = document.getElementById('finishGameCheck');
 const resultScreenCheck = document.getElementById('resultScreenCheck');
 const headerCheck = document.getElementById('headerCheck');
 const splitRoundsCheck = document.getElementById('splitRoundsCheck');
@@ -953,6 +991,7 @@ function applyQpBackgroundDefault(isQp) {
 }
 
 const customBgmPlaylistEl = document.getElementById('customBgmPlaylist');
+const customBgmTotalEl = document.getElementById('customBgmTotal');
 const addCustomBgmUrlBtn = document.getElementById('addCustomBgmUrlBtn');
 let customBgmList = [];
 
@@ -1030,9 +1069,60 @@ async function resolvePlaylistItemTitle(item) {
   } catch {}
 }
 
+function updateCustomBgmTotal() {
+  if (!customBgmTotalEl) return;
+  if (customBgmList.length === 0) {
+    customBgmTotalEl.classList.add('hidden');
+    customBgmTotalEl.textContent = '';
+    return;
+  }
+  let totalSec = 0;
+  let known = 0;
+  let pending = 0;
+  for (const item of customBgmList) {
+    if (typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0) {
+      totalSec += item.duration;
+      known++;
+    } else if (item._durationLoading) {
+      pending++;
+    }
+  }
+  customBgmTotalEl.classList.remove('hidden');
+  if (known === 0 && pending > 0) {
+    customBgmTotalEl.textContent = 'Total duration: calculating…';
+  } else if (known === 0) {
+    customBgmTotalEl.textContent = 'Total duration: —';
+  } else {
+    const rounded = Math.round(totalSec);
+    customBgmTotalEl.textContent = pending > 0
+      ? `Total duration: ${rounded}s (calculating remaining…)`
+      : `Total duration: ${rounded}s`;
+  }
+}
+
+async function resolvePlaylistItemDuration(item) {
+  if (!item || !window.api?.getAudioDuration) return;
+  if (typeof item.duration === 'number' && Number.isFinite(item.duration) && item.duration > 0) return;
+  if (item._durationAttempted) return;
+  item._durationAttempted = true;
+  item._durationLoading = true;
+  updateCustomBgmTotal();
+  try {
+    const res = await window.api.getAudioDuration(item.source);
+    const dur = Number(res?.duration);
+    if (Number.isFinite(dur) && dur > 0) {
+      item.duration = dur;
+      saveEngineConfig();
+    }
+  } catch {}
+  item._durationLoading = false;
+  updateCustomBgmTotal();
+}
+
 function renderCustomBgmPlaylist() {
   if (!customBgmPlaylistEl) return;
   customBgmPlaylistEl.classList.toggle('hidden', customBgmList.length === 0);
+  updateCustomBgmTotal();
   customBgmPlaylistEl.innerHTML = '';
   const showMeta = nowPlayingCheck ? nowPlayingCheck.checked : true;
   customBgmList.forEach((item, idx) => {
@@ -1061,7 +1151,10 @@ function renderCustomBgmPlaylist() {
       if (idx === 0) return;
       [customBgmList[idx - 1], customBgmList[idx]] = [customBgmList[idx], customBgmList[idx - 1]];
       renderCustomBgmPlaylist();
-    for (const entry of customBgmList) resolvePlaylistItemTitle(entry);
+    for (const entry of customBgmList) {
+      resolvePlaylistItemTitle(entry);
+      resolvePlaylistItemDuration(entry);
+    }
       saveEngineConfig();
       scheduleClip();
     });
@@ -1075,7 +1168,10 @@ function renderCustomBgmPlaylist() {
       if (idx >= customBgmList.length - 1) return;
       [customBgmList[idx], customBgmList[idx + 1]] = [customBgmList[idx + 1], customBgmList[idx]];
       renderCustomBgmPlaylist();
-    for (const entry of customBgmList) resolvePlaylistItemTitle(entry);
+    for (const entry of customBgmList) {
+      resolvePlaylistItemTitle(entry);
+      resolvePlaylistItemDuration(entry);
+    }
       saveEngineConfig();
       scheduleClip();
     });
@@ -1087,7 +1183,10 @@ function renderCustomBgmPlaylist() {
     delBtn.addEventListener('click', () => {
       customBgmList.splice(idx, 1);
       renderCustomBgmPlaylist();
-    for (const entry of customBgmList) resolvePlaylistItemTitle(entry);
+    for (const entry of customBgmList) {
+      resolvePlaylistItemTitle(entry);
+      resolvePlaylistItemDuration(entry);
+    }
       saveEngineConfig();
       scheduleClip();
     });
@@ -1138,6 +1237,7 @@ function addCustomBgmSources(sources) {
     const entry = { source: s, title: meta.title, artist: meta.artist };
     customBgmList.push(entry);
     resolvePlaylistItemTitle(entry);
+    resolvePlaylistItemDuration(entry);
   }
   renderCustomBgmPlaylist();
   saveEngineConfig();
@@ -1211,7 +1311,10 @@ function loadEngineConfig() {
       customBgmList = [{ source: s, title: meta.title, artist: meta.artist }];
     }
     renderCustomBgmPlaylist();
-    for (const entry of customBgmList) resolvePlaylistItemTitle(entry);
+    for (const entry of customBgmList) {
+      resolvePlaylistItemTitle(entry);
+      resolvePlaylistItemDuration(entry);
+    }
     for (const [input, label] of rangeBindings) {
       label.textContent = `${input.value}%`;
     }
@@ -1505,6 +1608,7 @@ const renderCheckControls = [
   ['profile', profileCheck],
   ['nowPlaying', nowPlayingCheck],
   ['winnerScreen', winnerScreenCheck],
+  ['finishGame', finishGameCheck],
   ['resultScreen', resultScreenCheck],
   ['splitRounds', splitRoundsCheck],
   ['scoreboard', scoreboardCheck],
@@ -2905,6 +3009,7 @@ function buildJobOptions() {
     showNowPlaying: Boolean(nowPlayingCheck?.checked && !nowPlayingCheck.disabled),
     showScoreboard: scoreboardCheck.checked,
     showWinnerScreen: winnerScreenCheck ? winnerScreenCheck.checked : true,
+    showFinishGame: finishGameCheck ? finishGameCheck.checked : true,
     showResultScreen: resultScreenCheck ? resultScreenCheck.checked : true,
     showHeader: headerCheck.checked,
     splitRounds: splitRoundsCheck.checked,
