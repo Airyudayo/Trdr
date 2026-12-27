@@ -485,7 +485,7 @@ function formatMs(ms) {
 async function fetchModeRecent(userId, mode, targetUser) {
   try {
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(userId)}/records/${encodeURIComponent(mode)}/recent`, {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.5'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.6'}` },
       signal: AbortSignal.timeout(12000),
     });
     if (!res.ok) return [];
@@ -696,7 +696,7 @@ app.whenReady().then(async () => {
     if (uname.length < 2 || uname.length > 32 || !/^[a-z0-9_-]+$/.test(uname)) {
       throw new Error('Invalid username.');
     }
-    const headers = { 'User-Agent': `Trdr/${pkg.version || '0.8.5'}` };
+    const headers = { 'User-Agent': `Trdr/${pkg.version || '0.8.6'}` };
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(uname)}`, {
       headers,
       signal: AbortSignal.timeout(12000),
@@ -741,7 +741,7 @@ app.whenReady().then(async () => {
     const uid = String(userId || '').trim();
     if (!uid) throw new Error('Missing user ID.');
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(uid)}`, {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.5'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.6'}` },
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error('Failed to fetch user.');
@@ -896,7 +896,7 @@ app.whenReady().then(async () => {
     const ready = await hasPreparedClient(cacheDir);
     const current = await getCachedEngineVersion(cacheDir);
     const res = await net.fetch('https://tetr.io/', {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.5'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.6'}` },
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error(`Failed to reach tetr.io (HTTP ${res.status})`);

@@ -4,6 +4,7 @@ with Electron and ffmpeg.exe bundled (zero runtime dependencies on Windows).
 """
 
 import argparse
+import os
 import shutil
 import subprocess
 import urllib.request
@@ -17,7 +18,9 @@ OUT_DIR = DIST_DIR / "tetrio-replay-renderer-win32-x64"
 ZIP_OUT = DIST_DIR / "tetrio-replay-renderer-win32-x64.zip"
 NATIVE_OUT_DIR = DIST_DIR / "Trdr-win32-x64"
 NATIVE_ZIP_OUT = DIST_DIR / "Trdr-win32-x64.zip"
-NATIVE_EXE = ROOT / "native-ui" / "target" / "x86_64-pc-windows-gnu" / "release" / "Trdr.exe"
+_target_env = os.environ.get("CARGO_TARGET_DIR")
+NATIVE_TARGET_DIR = Path(_target_env) if _target_env else (ROOT / "native-ui" / "target")
+NATIVE_EXE = NATIVE_TARGET_DIR / "x86_64-pc-windows-gnu" / "release" / "Trdr.exe"
 
 ELECTRON_VERSION = "v43.8.13"
 ELECTRON_URL = f"https://github.com/electron/electron/releases/download/{ELECTRON_VERSION}/electron-{ELECTRON_VERSION}-win32-x64.zip"
@@ -120,7 +123,7 @@ def main() -> None:
         shutil.copy2(NATIVE_EXE, NATIVE_OUT_DIR / "Trdr.exe")
 
         wv2_dll = next(
-            (ROOT / "native-ui" / "target" / "x86_64-pc-windows-gnu" / "release" / "build").glob(
+            (NATIVE_TARGET_DIR / "x86_64-pc-windows-gnu" / "release" / "build").glob(
                 "webview2-com-sys/*/out/x64/WebView2Loader.dll"
             ),
             None,
