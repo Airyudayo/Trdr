@@ -804,9 +804,10 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
         soloStartRe,
         (m) => {
           const zenithInit =
-            `(${gameVar}.__zenithInit={gamemode:e.gamemode,mods:e.replay?.options?.zenith_mods||[]}),` +
+            `(${gameVar}.__zenithInit={gamemode:e.gamemode,mods:e.replay?.options?.zenith_mods||[],elf:Boolean(e.replay?.options?.zenith_elf||(e.replay?.options?.zenith_mods||[]).includes("elf"))}),` +
+            `(window.__trdrIsElfRun=Boolean(${gameVar}.__zenithInit.elf)),` +
             `((e.gamemode==="zenith"||e.gamemode==="zenithex")&&(` +
-            `${audioVar}.BgmPlaySmoothlyWithRandom(${gameVar}.__zenithInit.mods.includes("elf")?"cross-strike-dispatch":"zenith"),` +
+            `${audioVar}.BgmPlaySmoothlyWithRandom(${gameVar}.__zenithInit.elf?"cross-strike-dispatch":"zenith"),` +
             `${audioVar}.BgmDynSetParam("state",2),` +
             `${audioVar}.BgmDynSetParam("isExpert",e.gamemode==="zenithex"||${gameVar}.__zenithInit.mods.includes("expert")?1:0),` +
             `${audioVar}.BgmDynSetParam("isReverse",${gameVar}.__zenithInit.mods.some(mod=>String(mod).endsWith("_reversed"))?1:0),` +
@@ -817,7 +818,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
             `;const __zi=${gameVar}.__zenithInit;` +
             `if(__zi&&(__zi.gamemode==="zenith"||__zi.gamemode==="zenithex")){` +
             // Workshop Crafting (1.7.10 "elf" mod) has its own song instead of the dynamic tower music
-            `${audioVar}.BgmPlaySmoothlyWithRandom(__zi.mods.includes("elf")?"cross-strike-dispatch":"zenith");` +
+            `${audioVar}.BgmPlaySmoothlyWithRandom(__zi.elf?"cross-strike-dispatch":"zenith");` +
             `${audioVar}.BgmDynSetParam("state",2);` +
             `}else{${audioVar}.BgmPlaySmoothly("shiroi-hyoutan");}`;
           return m[0]
@@ -899,7 +900,7 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
   // record.extras.zenith.mods for the Workshop "TOYS BUILT" line, which throws and fails the whole load
   source = source.replace(
     /([\w$]+)\.extras\.zenith\.mods\.includes\("elf"\)&&([\w$]+)\(([\w$]+),"TOYS BUILT",([\w$]+)\.zenith\.toys_built\)/,
-    (m, r, w, x, u) => `(${r}?${r}.extras.zenith.mods.includes("elf"):null!=${u}.zenith?.toys_built)&&${w}(${x},"TOYS BUILT",${u}.zenith.toys_built)`
+    (m, r, w, x, u) => `(${r}?.extras?.zenith?.mods?${r}.extras.zenith.mods.includes("elf"):Boolean(window.__trdrIsElfRun||${u}.zenith?.toys_built>0))&&${w}(${x},"TOYS BUILT",${u}.zenith.toys_built)`
   );
 
   // 18. Pro Mode in replays: TETR.IO hides the big objective number behind the board when watching a
@@ -1070,6 +1071,18 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
       (m, t, n) => `${m},${t}.lastoffensive.top=${n}.length?Math.min(...${n}):${t}.falling.y`
     );
   }
+
+  // Guard multiplayer replay frame callback when `ta` is cleared by exit_replay's 500ms cleanup timer
+  source = source.replace(
+    /\.on\("frame",\(function\((\w+),(\w+)\)\{if\(!(\w+)\)if\(\1===(\w+)\[1\]\.frames\)/,
+    '.on("frame",(function($1,$2){if(!$3)if($4[1]&&$1===$4[1].frames)'
+  );
+
+  // Expose TETR.IO's built-in identicon avatar generator for players without a custom avatar
+  source = source.replace(
+    /function (\w+)\((\w+)\)\{if\((\w+)\.has\(\2\)\)return \3\.get\(\2\);const (\w+)=`data:image\/svg\+xml;base64,\$\{new \w+\(\w+\(\2\),\{background:\[0,0,0,200\],margin:\.15,size:300,brightness:\.48,saturation:\.65,format:"svg"\}\)\.toString\(\)\}`;/,
+    (m, fnName) => `window.__trdrDefaultAvatar=${fnName};${m}`
+  );
 
   return source;
 }

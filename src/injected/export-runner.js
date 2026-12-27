@@ -94,32 +94,32 @@ window.__runReplayExport = async function ({
 
   // Ensure TETR.IO's stage layout & PixiJS WebGL buffer match the exact requested resolution
   if (!reuse) {
-  // Lock viewport dimensions & DPR to requested render resolution so OS screen size / DPI never clamps PixiJS quality
-  try {
-    Object.defineProperty(window, 'innerWidth', { get: () => width, configurable: true });
-    Object.defineProperty(window, 'innerHeight', { get: () => height, configurable: true });
-    Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true });
-  } catch { }
-  try {
-    if (native.app?.renderer) {
-      native.app.renderer.resolution = 1;
-      native.app.renderer.resize(width, height);
-    }
-    if (native.foreground?.renderer) {
-      native.foreground.renderer.resolution = 1;
-      native.foreground.renderer.resize(width, height);
-    }
-  } catch { }
-  window.dispatchEvent(new Event('resize'));
-  await new Promise((r) => setTimeout(r, 150));
-  try {
-    if (native.app?.renderer && (native.app.view?.width !== width || native.app.view?.height !== height)) {
-      native.app.renderer.resize(width, height);
-    }
-    if (native.foreground?.renderer && (native.foreground.view?.width !== width || native.foreground.view?.height !== height)) {
-      native.foreground.renderer.resize(width, height);
-    }
-  } catch { }
+    // Lock viewport dimensions & DPR to requested render resolution so OS screen size / DPI never clamps PixiJS quality
+    try {
+      Object.defineProperty(window, 'innerWidth', { get: () => width, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { get: () => height, configurable: true });
+      Object.defineProperty(window, 'devicePixelRatio', { get: () => 1, configurable: true });
+    } catch { }
+    try {
+      if (native.app?.renderer) {
+        native.app.renderer.resolution = 1;
+        native.app.renderer.resize(width, height);
+      }
+      if (native.foreground?.renderer) {
+        native.foreground.renderer.resolution = 1;
+        native.foreground.renderer.resize(width, height);
+      }
+    } catch { }
+    window.dispatchEvent(new Event('resize'));
+    await new Promise((r) => setTimeout(r, 150));
+    try {
+      if (native.app?.renderer && (native.app.view?.width !== width || native.app.view?.height !== height)) {
+        native.app.renderer.resize(width, height);
+      }
+      if (native.foreground?.renderer && (native.foreground.view?.width !== width || native.foreground.view?.height !== height)) {
+        native.foreground.renderer.resize(width, height);
+      }
+    } catch { }
   }
 
   // Capture TETR.IO's native .tetra_modal profile cards BEFORE freezing timers
@@ -237,7 +237,7 @@ window.__runReplayExport = async function ({
           for (const target of [document, document.body, window]) {
             try {
               target?.dispatchEvent?.(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true }));
-            } catch {}
+            } catch { }
           }
           for (let k = 0; k < 180; k++) {
             window.__timeline.step(1000 / 60);
@@ -270,19 +270,19 @@ window.__runReplayExport = async function ({
   if (clip?.video && native.settings?.video) {
     try {
       Object.assign(native.settings.video, clip.video);
-    } catch {}
+    } catch { }
     // some settings (background, bloom, chromatic aberration) only take effect when TETR.IO re-applies them
     try {
       window.__trdrApplySettings?.();
-    } catch {}
+    } catch { }
     try {
       window.__trdrRebuildFilters?.();
-    } catch {}
+    } catch { }
     // Board Size (TETR.IO zoom) is applied by the layout pass that runs on resize
     if (reuse) {
       try {
         window.dispatchEvent(new Event('resize'));
-      } catch {}
+      } catch { }
     }
   }
   // Match Name (Versus replays): replaces VERSUS in the match title (scorebar, Round Score Screen, winner screen)
@@ -293,8 +293,8 @@ window.__runReplayExport = async function ({
     scoreboard.title = String(scoreboard.title).replace(/^VERSUS/, matchName);
   }
   // Big B2B Counter (Season 1 replays): read by the patched B2B counter when a board is created
-  try { window.__trdrBigB2B = native.settings?.video?.bigb2b === true; } catch {}
-  try { window.__trdrOldAttackStyle = native.settings?.video?.oldattack === true; } catch {}
+  try { window.__trdrBigB2B = native.settings?.video?.bigb2b === true; } catch { }
+  try { window.__trdrOldAttackStyle = native.settings?.video?.oldattack === true; } catch { }
   // Pro Mode (40L / Blitz): TETR.IO reads it from its own 40L / Blitz game options when it opens a replay
   try {
     const pro = native.settings?.video?.pro === true;
@@ -304,7 +304,7 @@ window.__runReplayExport = async function ({
       native.settings.gameoptions.pro_40l = pro;
       native.settings.gameoptions.pro_blitz = pro;
     }
-  } catch {}
+  } catch { }
 
   // Background Music (Customize > Audio): default (TETR.IO's replay music), calm / battle (one of
   // TETR.IO's own songs, played by TETR.IO with its loop points and loudness) or custom (a file, mixed in
@@ -336,7 +336,7 @@ window.__runReplayExport = async function ({
   try {
     const st = Number(native.settings?.video?.stereo);
     if (Number.isFinite(st) && native.settings?.volume) native.settings.volume.stereo = Math.max(0, Math.min(1, st));
-  } catch {}
+  } catch { }
 
   // Determine target rounds to render
   const targetRounds =
@@ -368,62 +368,62 @@ window.__runReplayExport = async function ({
 
     // Hardware first, then Chromium's built-in software H.264 (no per-frame copies to FFmpeg)
     for (const hwPref of ['prefer-hardware', 'no-preference'])
-    for (const codec of codecs) {
-      const cfg = {
-        codec,
-        width,
-        height,
-        bitrate: targetBitrate,
-        framerate: fps,
-        hardwareAcceleration: hwPref,
-        latencyMode: 'realtime',
-        bitrateMode: 'variable',
-        avc: { format: 'annexb' },
-      };
-      try {
-        const sup = await VideoEncoder.isConfigSupported(cfg);
-        if (!sup?.supported) continue;
-        const enc = new VideoEncoder({
-          output: () => { },
-          error: (err) => {
-            webCodecsError = err || new Error('WebCodecs VideoEncoder error');
-          },
-        });
-        enc.configure(sup.config || cfg);
-        // Smoke-test 1 blank frame so drivers that fail lazily on first encode fall back cleanly
-        const testVf = new VideoFrame(canvas, { timestamp: 0, duration: Math.round(1_000_000 / fps) });
+      for (const codec of codecs) {
+        const cfg = {
+          codec,
+          width,
+          height,
+          bitrate: targetBitrate,
+          framerate: fps,
+          hardwareAcceleration: hwPref,
+          latencyMode: 'realtime',
+          bitrateMode: 'variable',
+          avc: { format: 'annexb' },
+        };
         try {
-          enc.encode(testVf, { keyFrame: true });
-        } finally {
-          testVf.close();
-        }
-        await enc.flush();
-        if (webCodecsError || enc.state !== 'configured') {
-          try { enc.close(); } catch { }
-          webCodecsError = null;
-          continue;
-        }
-        enc.close();
+          const sup = await VideoEncoder.isConfigSupported(cfg);
+          if (!sup?.supported) continue;
+          const enc = new VideoEncoder({
+            output: () => { },
+            error: (err) => {
+              webCodecsError = err || new Error('WebCodecs VideoEncoder error');
+            },
+          });
+          enc.configure(sup.config || cfg);
+          // Smoke-test 1 blank frame so drivers that fail lazily on first encode fall back cleanly
+          const testVf = new VideoFrame(canvas, { timestamp: 0, duration: Math.round(1_000_000 / fps) });
+          try {
+            enc.encode(testVf, { keyFrame: true });
+          } finally {
+            testVf.close();
+          }
+          await enc.flush();
+          if (webCodecsError || enc.state !== 'configured') {
+            try { enc.close(); } catch { }
+            webCodecsError = null;
+            continue;
+          }
+          enc.close();
 
-        // Re-create clean encoder for real stream (no dummy frame in output)
-        pendingChunkSend = Promise.resolve();
-        const realEnc = new VideoEncoder({
-          output: (chunk) => {
-            const buf = new Uint8Array(chunk.byteLength);
-            chunk.copyTo(buf);
-            pendingChunkSend = pendingChunkSend.then(() => bridge.sendVideoChunk(buf));
-          },
-          error: (err) => {
-            webCodecsError = err || new Error('WebCodecs VideoEncoder error');
-          },
-        });
-        realEnc.configure(sup.config || cfg);
-        videoEncoder = realEnc;
-        return true;
-      } catch {
-        webCodecsError = null;
+          // Re-create clean encoder for real stream (no dummy frame in output)
+          pendingChunkSend = Promise.resolve();
+          const realEnc = new VideoEncoder({
+            output: (chunk) => {
+              const buf = new Uint8Array(chunk.byteLength);
+              chunk.copyTo(buf);
+              pendingChunkSend = pendingChunkSend.then(() => bridge.sendVideoChunk(buf));
+            },
+            error: (err) => {
+              webCodecsError = err || new Error('WebCodecs VideoEncoder error');
+            },
+          });
+          realEnc.configure(sup.config || cfg);
+          videoEncoder = realEnc;
+          return true;
+        } catch {
+          webCodecsError = null;
+        }
       }
-    }
     return false;
   };
 
@@ -460,7 +460,7 @@ window.__runReplayExport = async function ({
     }
   };
   const centerGameplayStage = () => {
-    try { if (!singleplayer) keepBoardOrder(); } catch {}
+    try { if (!singleplayer) keepBoardOrder(); } catch { }
     const hScale = height / 1080;
     const boardDxPx = Math.round((Number(hudLayout?.board?.dx) || 0) * hScale);
     const boardDyPx = Math.round((Number(hudLayout?.board?.dy) || 0) * hScale);
@@ -540,7 +540,7 @@ window.__runReplayExport = async function ({
   try {
     await document.fonts.load(`900 32px HUN`);
     await document.fonts.load(`16px HUN`);
-  } catch {}
+  } catch { }
   const font = dataReplayEl ? getComputedStyle(dataReplayEl).fontFamily : 'sans-serif';
 
   const REF_FONT = `HUN, ${font}`;
@@ -727,7 +727,7 @@ window.__runReplayExport = async function ({
       if (curTrack && curTrack !== 'silence' && curTrack !== 'none' && curTrack !== npState.track) {
         npState.track = curTrack;
         if (npEl.classList.contains('hidden')) {
-          try { window.__trdrShowNowPlaying?.(curTrack); } catch {}
+          try { window.__trdrShowNowPlaying?.(curTrack); } catch { }
         }
       }
       const isHidden = npEl.classList.contains('hidden');
@@ -1047,7 +1047,7 @@ window.__runReplayExport = async function ({
       img.src = '/res/particles/fire.png';
       await img.decode();
       ssSmoke.img = img;
-    } catch {}
+    } catch { }
     return ssSmoke.img;
   };
   const smokeTint = (rgb) => {
@@ -1169,7 +1169,7 @@ window.__runReplayExport = async function ({
     rs.cues.forEach(([at, name], k) => {
       if (t >= at && !rs.cuesDone.has(k)) {
         rs.cuesDone.add(k);
-        try { native.audio?.SePlay?.(name); } catch {}
+        try { native.audio?.SePlay?.(name); } catch { }
       }
     });
     drawScoreslide(t, rs.before, rs.after, rs.side);
@@ -1201,7 +1201,7 @@ window.__runReplayExport = async function ({
   try {
     if (window.__tpWantConnectedSkin) window.DEVHOOK_CONNECTED_SKIN?.();
     await window.__tpEnsureCustomSfx?.(native.audio?._context || window.__offlinePrimaryAudioCtx);
-  } catch {}
+  } catch { }
   // Custom BGM (Customize > Audio): supports a multi-track playlist, plays sequentially with fade-out at each song's end,
   // loops back to the first track, while winner & result screens keep their own music
   const CUSTOM_BGM_GAIN = 0.75;
@@ -1246,7 +1246,7 @@ window.__runReplayExport = async function ({
   try {
     const preCtx = window.__offlinePrimaryAudioCtx || native.audio?._context;
     customBgmTracks = await loadCustomBgmList(preCtx?.sampleRate || 48000);
-  } catch {}
+  } catch { }
   const wallStart = window.__timeline.wallNow();
 
   let encodedCount = 0;
@@ -1315,8 +1315,39 @@ window.__runReplayExport = async function ({
       startEl.click();
     }
 
-    // Consecutive rounds: use TETR.IO's next-round mode (original transition)
-    const autoNext = !singleplayer && targetRounds[rIdx + 1] === roundNum + 1;
+    // Pre-detect forfeit/disconnect BEFORE setting autoNext so TETR.IO's ga() never schedules the
+    // next round behind the board animation / #waitstate overlay.
+    let roundIsForfeit = false;
+    let roundForfeitReason = null;
+    let roundLastFrame = 0;
+    let parsedForfeitMeta = null;
+    if (!singleplayer) {
+      try {
+        parsedForfeitMeta = JSON.parse(replayJson);
+        const rdList = parsedForfeitMeta?.replay?.rounds || parsedForfeitMeta?.rounds || [];
+        const curRd = rdList[roundNum - 1];
+        const entries = Array.isArray(curRd) ? curRd : curRd ? [curRd] : [];
+        for (const ent of entries) {
+          const evs = ent?.replay?.events || [];
+          const endEv = evs.find((ev) => ev?.type === 'end');
+          const rsn = ent?.replay?.results?.gameoverreason || endEv?.data?.gameoverreason;
+          if (rsn === 'disconnect' || rsn === 'forfeit') {
+            roundIsForfeit = true;
+            roundForfeitReason = rsn;
+          }
+          let f = Number(ent?.replay?.frames) || 0;
+          for (const ev of evs) {
+            const ef = Number(ev?.frame) || 0;
+            if (ef > f) f = ef;
+          }
+          if (f > roundLastFrame) roundLastFrame = f;
+        }
+      } catch { }
+    }
+
+    // Consecutive rounds: use TETR.IO's next-round mode (original transition), except on forfeit/disconnect
+    // rounds where we show our board animation + #waitstate and advance manually via #exit_replay.
+    const autoNext = !singleplayer && !roundIsForfeit && targetRounds[rIdx + 1] === roundNum + 1;
     document.getElementById('replaytools_button_nextround')?.classList.toggle('active', autoNext);
     let nextCountdownSet = false;
     let roundEndFrame = -1;
@@ -1432,7 +1463,7 @@ window.__runReplayExport = async function ({
     const ensureResultBgmDeferred = () => {
       if ((!shouldDeferResultBgm && !shouldMuteInterRoundBgm) || bgmDeferredWrapped || !native.audio) return;
       bgmDeferredWrapped = true;
-      try { roundBgmTrack = native.audio.BgmGetCurrent?.() ?? null; } catch {}
+      try { roundBgmTrack = native.audio.BgmGetCurrent?.() ?? null; } catch { }
       if (typeof origBgmPlaySmoothly === 'function') {
         native.audio.BgmPlaySmoothly = (track) => {
           deferredResultBgm = toResultTrack(track);
@@ -1440,7 +1471,7 @@ window.__runReplayExport = async function ({
         };
       }
       if (shouldMuteInterRoundBgm && typeof origBgmFadeOut === 'function') {
-        native.audio.BgmFadeOut = () => {};
+        native.audio.BgmFadeOut = () => { };
       }
       if (typeof origBgmPlaySmoothlyWithRandom === 'function') {
         native.audio.BgmPlaySmoothlyWithRandom = (track) => {
@@ -1467,6 +1498,61 @@ window.__runReplayExport = async function ({
     let roundFinished = false;
     let simulationSteps = 0;
     let clipAudioStart = null;
+    let playStartSimStep = -1;
+    let forfeitEndQueued = false;
+    let forfeitInfo = null;
+    if (!singleplayer && roundIsForfeit && parsedForfeitMeta) {
+      try {
+        const rdList = parsedForfeitMeta?.replay?.rounds || parsedForfeitMeta?.rounds || [];
+        const curRd = rdList[roundNum - 1];
+        const entries = Array.isArray(curRd) ? curRd : curRd ? [curRd] : [];
+        const usersArr = Array.isArray(parsedForfeitMeta?.users) ? parsedForfeitMeta.users : [];
+        const lbArr = Array.isArray(parsedForfeitMeta?.replay?.leaderboard) ? parsedForfeitMeta.replay.leaderboard : [];
+        const findMeta = (nameUpper, fallbackIdx) => {
+          const ent = entries.find((x) => (x?.username || '').toUpperCase() === nameUpper) || entries[fallbackIdx] || {};
+          const lb =
+            lbArr.find((x) => (x?.username || '').toUpperCase() === nameUpper) ||
+            (ent?.id && lbArr.find((x) => x?.id === ent.id)) ||
+            lbArr[fallbackIdx] ||
+            {};
+          const targetId = lb.id || ent.id || '';
+          const u =
+            (targetId && usersArr.find((x) => (x?.id || x?._id) === targetId)) ||
+            usersArr.find((x) => (x?.username || '').toUpperCase() === nameUpper) ||
+            usersArr[fallbackIdx] ||
+            {};
+          const evs = ent?.replay?.events || [];
+          const endEv = evs.find((ev) => ev?.type === 'end');
+          const rsn = ent?.replay?.results?.gameoverreason || endEv?.data?.gameoverreason || '';
+          const disconnected = ent?.active === false || lb?.active === false || rsn === 'disconnect' || rsn === 'forfeit';
+          return {
+            id: u.id || u._id || lb.id || ent.id || '',
+            username: (u.username || lb.username || ent.username || nameUpper || '').toUpperCase(),
+            avatarRevision: u.avatar_revision ?? null,
+            role: u.role || '',
+            active: !disconnected,
+            reason: rsn,
+          };
+        };
+        const p1NameUpper = (scoreboard?.p1Name || entries[0]?.username || '').toUpperCase();
+        const p2NameUpper = (scoreboard?.p2Name || entries[1]?.username || '').toUpperCase();
+        const curScores = scoreboard?.perRound?.[roundNum - 1] || { s1: 0, s2: 0 };
+        const nextScores = scoreboard?.perRound?.[roundNum] || null;
+        const afterS1 = isFinalRound && scoreboard?.final ? scoreboard.final.s1 : (nextScores ? nextScores.s1 : curScores.s1);
+        const afterS2 = isFinalRound && scoreboard?.final ? scoreboard.final.s2 : (nextScores ? nextScores.s2 : curScores.s2);
+        const beforeS1 = curScores.s1;
+        const beforeS2 = curScores.s2;
+        forfeitInfo = {
+          p1: findMeta(p1NameUpper, 0),
+          p2: findMeta(p2NameUpper, 1),
+          beforeS1,
+          beforeS2,
+          afterS1,
+          afterS2,
+          reason: roundForfeitReason || 'disconnect',
+        };
+      } catch { }
+    }
 
     for (let i = 0; i < maxFramesPerRound; i++) {
       if (clip && window.__clipAbort) throw new Error('clip aborted');
@@ -1512,18 +1598,39 @@ window.__runReplayExport = async function ({
 
       if (rt && !rt.classList.contains('disabled')) {
         rtWasEnabled = true;
+        if (playStartSimStep < 0) playStartSimStep = simulationSteps;
         if (customBgmStartFrame === null) customBgmStartFrame = encodedCount;
       }
-      if (koFrame < 0 && rtWasEnabled && rt?.classList.contains('disabled')) {
+      // Forfeit/disconnect rounds: end promptly after the final replay frame instead of freezing on
+      // TETR.IO's 10s winner timeout or waiting until maxFramesPerRound.
+      const useForfeitSequence = Boolean(
+        roundIsForfeit && !clip && !singleplayer && forfeitInfo
+      );
+      const forfeitReachedEnd =
+        roundIsForfeit &&
+        playStartSimStep >= 0 &&
+        (simulationSteps - playStartSimStep) >= roundLastFrame + 30;
+      if (useForfeitSequence && (forfeitReachedEnd || (rtWasEnabled && rt?.classList.contains('disabled')))) {
+        if (!forfeitEndQueued) {
+          forfeitEndQueued = true;
+          roundFinished = true;
+          break;
+        }
+      }
+      if (koFrame < 0 && ((rtWasEnabled && rt?.classList.contains('disabled')) || (!useForfeitSequence && forfeitReachedEnd))) {
         koFrame = i;
         if (isLastChosen) window.__trdrBgmAfterGame = true;
         // last round: the music fades out on the KO (0.5 s), TETR.IO's BGM and custom BGM alike.
         // Not Zenith: its music ends itself with the ending of the part that's playing (every floor,
         // normal / reversed / expert), which TETR.IO starts when the run is over
         if (isLastChosen && !clip && !isZenith && (shouldShowWinnerScreen || shouldShowResultScreen)) {
-          try { (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.5); } catch {}
+          try { (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.5); } catch { }
           customBgmEndFrame = encodedCount + Math.round(0.5 * fps);
         }
+      }
+      if (!useForfeitSequence && roundIsForfeit && koFrame >= 0 && (i - koFrame) / fps >= 2.0) {
+        roundFinished = true;
+        break;
       }
       if (autoNext && rtWasEnabled && rt?.classList.contains('disabled') && !nextCountdownSet) {
         // round ended: hand the next round its countdown setting
@@ -1549,7 +1656,7 @@ window.__runReplayExport = async function ({
       for (let s = 0; s < 2; s++) await Promise.resolve();
       for (let pass = 0; pass < 3 && window.__offlineBgmJobs?.size; pass++) {
         await Promise.allSettled([...window.__offlineBgmJobs]);
-        try { native.audio?.BgmDynUpdate?.(); } catch {}
+        try { native.audio?.BgmDynUpdate?.(); } catch { }
         for (let s = 0; s < 2; s++) await Promise.resolve();
       }
 
@@ -1586,7 +1693,7 @@ window.__runReplayExport = async function ({
                 native.foreground.renderer.clear();
                 native.foreground.renderer.render(native.foreground.stage);
               }
-            } catch {}
+            } catch { }
           }
           continue;
         }
@@ -1895,14 +2002,752 @@ window.__runReplayExport = async function ({
     if (clip && encodedCount === roundStartFrame) {
       throw new Error('Preview clip starts after the round ends.');
     }
+    if (!roundFinished) finishedAll = false;
+    // Note: roundRanges.push() runs AFTER the forfeitEndQueued block so Phase 1 (board anim)
+    // and Phase 2 (#waitstate) are included in this round's audio/video window instead of
+    // shifting all subsequent rounds' audio earlier by 2.2s–6.0s.
+
+    // Forfeit/disconnect end sequence:
+    // 1) Play end-of-round board animation (winner zooms big & fades out, loser drops down)
+    // 2) Mid-match disconnect (!isFinalRound): show TETR.IO's built-in #waitstate ("MATCH SUSPENDED") then advance
+    // 3) Final-round disconnect (isFinalRound): skip #waitstate and go straight to Winner / Result Screen
+    if (forfeitEndQueued && forfeitInfo && !clip && !singleplayer) {
+      // Stop TETR.IO's auto-next & pause live replay immediately so next round never starts during #waitstate
+      try {
+        document.getElementById('replaytools_button_nextround')?.classList.remove('active');
+        const playBtn = document.getElementById('replaytools_button_playpause');
+        const rtEl = document.getElementById('replaytools');
+        if (playBtn && rtEl && !rtEl.classList.contains('disabled') && playBtn.innerHTML !== 'ǣ') {
+          playBtn.click();
+        }
+      } catch { }
+      if (!isFinalRound) {
+        ensureResultBgmDeferred();
+        try { (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.4); } catch { }
+      }
+      // Also mute stray gameplay SFX during the suspend sequence while keeping forfeit SFX audible
+      const prevMuteWin = window.__trdrMuteWindow;
+      window.__trdrMuteWindow = null;
+
+      const cubicBezier = (x1, y1, x2, y2) => (t) => {
+        const u = Math.max(0, Math.min(1, t));
+        if (u <= 0 || u >= 1) return u;
+        let lo = 0;
+        let hi = 1;
+        for (let k = 0; k < 20; k++) {
+          const mid = (lo + hi) / 2;
+          const bx = 3 * (1 - mid) * (1 - mid) * mid * x1 + 3 * (1 - mid) * mid * mid * x2 + mid * mid * mid;
+          if (bx < u) lo = mid;
+          else hi = mid;
+        }
+        const m = (lo + hi) / 2;
+        return 3 * (1 - m) * (1 - m) * m * y1 + 3 * (1 - m) * m * m * y2 + m * m * m;
+      };
+      const easeWinner = cubicBezier(0.1, 0.16, 0.94, 0.06);
+      const easeLoser = cubicBezier(0.37, 0.06, 0.75, 0.56);
+
+      const winnerSide =
+        forfeitInfo.p1.active && !forfeitInfo.p2.active
+          ? 1
+          : forfeitInfo.p2.active && !forfeitInfo.p1.active
+            ? 2
+            : forfeitInfo.afterS1 >= forfeitInfo.afterS2
+              ? 1
+              : 2;
+
+      const snapshotForfeitBoards = () => {
+        const items = [];
+        const stage = native.app?.stage;
+        if (!stage) return items;
+        const layers = [];
+        const visit = (node, depth) => {
+          if (!node?.children || depth > 3) return;
+          for (const c of node.children) {
+            if (c && (c.name === 'gSceneBG' || c.name === 'gSceneFG')) layers.push(c);
+            else visit(c, depth + 1);
+          }
+        };
+        visit(stage, 0);
+        const gen = window.__trdrBoardGen || 0;
+        const seen = window.__trdrBoardSeen;
+        for (const layer of layers) {
+          let boards = layer.children.filter((c) => c && !c.destroyed && c.visible);
+          if (seen) {
+            const cur = boards.filter((b) => seen.get(b) === gen);
+            if (cur.length >= 2) boards = cur;
+          }
+          if (boards.length < 2) continue;
+          const b0 = boards.map((node) => {
+            const bnd = node.getBounds?.();
+            const cx = bnd ? bnd.x + bnd.width / 2 : node.x;
+            return { node, bnd, cx };
+          });
+          b0.sort((a, b) => a.cx - b.cx);
+          b0.slice(0, 2).forEach((entry, idx) => {
+            const n = entry.node;
+            let lcx = n.x;
+            let lcy = n.y;
+            if (entry.bnd && n.parent?.toLocal) {
+              try {
+                const pt = n.parent.toLocal({
+                  x: entry.bnd.x + entry.bnd.width / 2,
+                  y: entry.bnd.y + entry.bnd.height / 2,
+                });
+                lcx = pt.x;
+                lcy = pt.y;
+              } catch { }
+            }
+            items.push({
+              node: n,
+              side: idx === 0 ? 1 : 2,
+              x0: n.x,
+              y0: n.y,
+              sx0: n.scale?.x ?? 1,
+              sy0: n.scale?.y ?? 1,
+              a0: n.alpha ?? 1,
+              r0: n.rotation ?? 0,
+              lcx,
+              lcy,
+              dropDist: Math.max(height * 1.15, (entry.bnd?.height || height * 0.7) * 1.8),
+            });
+          });
+        }
+        return items;
+      };
+
+      const boardItems = snapshotForfeitBoards();
+      const applyBoardAnim = (tSec) => {
+        const winP = easeWinner(Math.min(1, Math.max(0, tSec / 2.2)));
+        const loseDelay = 0.2;
+        const loseP = easeLoser(Math.min(1, Math.max(0, (tSec - loseDelay) / 1.0)));
+        const tiltDir = winnerSide === 1 ? 1 : -1;
+        for (const it of boardItems) {
+          const n = it.node;
+          if (!n || n.destroyed) continue;
+          if (it.side === winnerSide) {
+            const s = 1 + 1.0 * winP;
+            n.scale?.set?.(it.sx0 * s, it.sy0 * s);
+            n.x = it.lcx - (it.lcx - it.x0) * s;
+            n.y = it.lcy - (it.lcy - it.y0) * s;
+            n.alpha = it.a0 * (1 - winP);
+          } else {
+            n.y = it.y0 + it.dropDist * loseP;
+            n.rotation = it.r0 + 0.3 * tiltDir * loseP;
+          }
+        }
+      };
+
+      // Phase 1: Board animation (winner zooms out & fades, loser drops) + GAME! / FINISH shout
+      const boardAnimDur = isFinalRound ? 2.4 : 2.2;
+      const shoutDur = isFinalRound ? 2.4 : 2.0;
+      const boardAnimFrames = Math.round(fps * boardAnimDur);
+      let baSimSteps = 0;
+
+      if (isLastChosen) window.__trdrBgmAfterGame = true;
+      try {
+        native.audio?.SePlay?.('topout');
+        native.audio?.SePlay?.('finish');
+        if (isLastChosen && !isZenith && (shouldShowWinnerScreen || shouldShowResultScreen)) {
+          (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.5);
+        }
+      } catch { }
+      if (isLastChosen && (shouldShowWinnerScreen || shouldShowResultScreen) && customBgmEndFrame === null) {
+        customBgmEndFrame = encodedCount + Math.round(0.5 * fps);
+      }
+
+      const renderStageAndScore = (tSb, useFinalScore, skipScore = false) => {
+        centerGameplayStage();
+        native.app.renderer.clear();
+        native.app.renderer.render(native.app.stage);
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(native.app.view, 0, 0, native.app.view.width, native.app.view.height, 0, 0, width, height);
+        if (native.foreground?.view && native.foreground.view.width > 0) {
+          native.foreground.renderer.clear();
+          native.foreground.renderer.render(native.foreground.stage);
+          ctx.drawImage(native.foreground.view, 0, 0, native.foreground.view.width, native.foreground.view.height, 0, 0, width, height);
+        }
+        if (!skipScore && showScoreboard && scoreboard) {
+          if (useFinalScore && scoreboard.final) {
+            finalFlashOffset = tSb + 1 / fps;
+            drawMatchScoreboard({
+              s1: forfeitInfo.afterS1,
+              s2: forfeitInfo.afterS2,
+              flashSide: scoreboard.final.winnerSide,
+              flashElapsedSec: tSb,
+            });
+          } else {
+            const curScores = scoreboard.perRound?.[roundNum - 1] || { s1: forfeitInfo.beforeS1, s2: forfeitInfo.beforeS2 };
+            drawMatchScoreboard({
+              s1: curScores.s1,
+              s2: curScores.s2,
+              flashSide: 0,
+            });
+          }
+        }
+      };
+
+      const drawEndShout = (sinceEnd) => {
+        if (!showFinishGame || sinceEnd < 0 || sinceEnd >= shoutDur) return;
+        const shoutText = isFinalRound ? 'GAME!' : 'FINISH';
+        const pRaw = Math.min(1, sinceEnd / shoutDur);
+        const p = 1 - Math.pow(1 - pRaw, 2.2);
+        let alpha, sc, bright;
+        if (p <= 0.1) {
+          const u = p / 0.1;
+          alpha = u;
+          sc = 1 + 0.3 * u;
+          bright = 4 - 2.5 * u;
+        } else {
+          const u = (p - 0.1) / 0.9;
+          alpha = 1 - u;
+          sc = 1.3 - 0.2 * u;
+          bright = 1.5 - 0.5 * u;
+        }
+        if (alpha <= 0.005) return;
+        const fontSize = Math.round(isFinalRound ? width * 0.08 : height * 0.09);
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(width / 2, height / 2);
+        ctx.scale(sc, sc);
+        ctx.font = `900 ${fontSize}px ${font}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        if (bright > 1.05) ctx.filter = `brightness(${Math.min(bright, 2.2).toFixed(2)})`;
+        ctx.shadowColor = '#ffa200';
+        ctx.shadowBlur = Math.round(32 * (height / 1080));
+        ctx.lineJoin = 'round';
+        ctx.miterLimit = 2;
+        ctx.lineWidth = Math.max(2, fontSize * 0.04);
+        ctx.strokeStyle = '#ffff00';
+        ctx.fillStyle = '#ffa200';
+        ctx.strokeText(shoutText, 0, 0);
+        ctx.fillText(shoutText, 0, 0);
+        ctx.restore();
+      };
+
+      for (let bf = 0; bf < boardAnimFrames; bf++) {
+        const targetStep = Math.round(((bf + 1) * 60) / fps);
+        while (baSimSteps < targetStep) {
+          window.__timeline.step(1000 / 60);
+          baSimSteps++;
+        }
+        for (let s = 0; s < 4; s++) await Promise.resolve();
+        if (window.__offlineBgmJobs?.size) {
+          await Promise.allSettled([...window.__offlineBgmJobs]);
+        }
+        const tSec = bf / fps;
+        const animT = (bf / Math.max(1, boardAnimFrames - 1)) * 2.2;
+        applyBoardAnim(animT);
+        renderStageAndScore(Math.max(0, tSec - 1.0), isFinalRound && tSec >= 1.0);
+        drawEndShout(tSec);
+        drawNowPlayingToast();
+        await emitFrame();
+        const baPreviewInterval = Math.max(10, Math.round(fps / 4));
+        if (bf % baPreviewInterval === 0) {
+          const elapsedWall = (window.__timeline.wallNow() - wallStart) / 1000;
+          const renderedSec = encodedCount / fps;
+          previewCtx.drawImage(canvas, 0, 0, 320, 180);
+          bridge.sendProgress({
+            stage: `Rendering round ${roundNum}/${roundCount} (${renderedSec.toFixed(1)}s)`,
+            progress: videoProgress(),
+            renderedSeconds: renderedSec,
+            frame: encodedCount,
+            speed: elapsedWall > 0.1 ? renderedSec / elapsedWall : 0,
+            round: roundNum,
+            totalRounds: roundCount,
+            previewDataUrl: previewCanvas.toDataURL('image/jpeg', 0.65),
+          });
+          await window.__timeline.yield();
+        }
+      }
+
+      // Ensure both boards have fully disappeared before #waitstate or Winner Screen begins
+      // (cubicBezier(0.1,0.16,0.94,0.06) holds partial alpha until t=1.0).
+      applyBoardAnim(2.2);
+      for (const it of boardItems) {
+        if (it.node && !it.node.destroyed) {
+          it.node.alpha = 0;
+          it.node.visible = false;
+        }
+      }
+
+      // Phase 2: Built-in TETR.IO #waitstate ONLY for mid-match disconnects (!isFinalRound)
+      const wsOrig = !isFinalRound ? document.getElementById('waitstate') : null;
+      if (wsOrig) {
+        try { native.audio?.BgmSetLowPass?.(true); } catch { }
+        const wsHeadHtml = [
+          ...document.head.querySelectorAll('style, link[rel="stylesheet"], link[rel="preload"]'),
+        ]
+          .map((el) => el.outerHTML)
+          .join('\n');
+        const wsBodyDataAttrs = [...document.body.attributes]
+          .filter((a) => a.name.startsWith('data-'))
+          .map((a) => `${a.name}="${String(a.value).replace(/"/g, '&quot;')}"`)
+          .join(' ');
+        const wsHtmlClass = document.documentElement.className;
+        const wsHtmlStyle = document.documentElement.getAttribute('style') || '';
+        const wsBodyClass = document.body.className;
+        const wsBodyStyle = document.body.getAttribute('style') || '';
+
+        const defaultAvatarUrl = (p) => {
+          if (!p || p.role === 'anon' || !p.id) return '/res/avatar.png';
+          try {
+            const gen = window.__trdrDefaultAvatar?.(p.id);
+            if (gen) return gen;
+          } catch { }
+          return '/res/avatar.png';
+        };
+        const avatarUrl = (p) => {
+          if (!p || p.role === 'anon' || !p.id) return '/res/avatar.png';
+          if (p.avatarRevision) return `/user-content/avatars/${p.id}.jpg?rv=${p.avatarRevision}`;
+          return defaultAvatarUrl(p);
+        };
+        const escHtml = (s) =>
+          String(s || '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        const isDisconnect = forfeitInfo.reason !== 'forfeit';
+        const discDesc = isDisconnect ? 'Disconnected' : 'Forfeited';
+        const headerText = 'MATCH SUSPENDED';
+        const discPlayer = !forfeitInfo.p1.active
+          ? forfeitInfo.p1
+          : !forfeitInfo.p2.active
+            ? forfeitInfo.p2
+            : winnerSide === 1
+              ? forfeitInfo.p2
+              : forfeitInfo.p1;
+        const winPlayer = winnerSide === 1 ? forfeitInfo.p1 : forfeitInfo.p2;
+        const discName = escHtml(discPlayer?.username || 'A player');
+        const winName = escHtml(winPlayer?.username || 'The opponent');
+        const awardedPoint =
+          forfeitInfo.afterS1 !== forfeitInfo.beforeS1 || forfeitInfo.afterS2 !== forfeitInfo.beforeS2;
+        const descLine2 = awardedPoint
+          ? `${winName} wins a point for the round.`
+          : 'The match will resume shortly.';
+        const descHtml = isDisconnect
+          ? `${discName} has disconnected, but returned to continue the match.<br>${descLine2}`
+          : `${discName} has forfeited the round.<br>${descLine2}`;
+
+        const captureWaitstateVariant = async ({ s1, s2, countdownNum, hideScoreSide = 0, onlyScoreSide = 0 }) => {
+          const clone = wsOrig.cloneNode(true);
+          clone.classList.remove('hidden', 'hiding', 'appearing');
+          const setTxt = (id, v) => {
+            const el = clone.querySelector(`#${id}`);
+            if (el) el.textContent = String(v);
+          };
+          const setHtml = (id, v) => {
+            const el = clone.querySelector(`#${id}`);
+            if (el) el.innerHTML = String(v);
+          };
+          setTxt('waitstate_header', headerText);
+          setHtml('waitstate_description', descHtml);
+          setTxt('waitstate_a_username', forfeitInfo.p1.username);
+          setTxt('waitstate_b_username', forfeitInfo.p2.username);
+          setTxt('waitstate_a_score', s1);
+          setTxt('waitstate_b_score', s2);
+          if (hideScoreSide === 1) {
+            const sa = clone.querySelector('#waitstate_a_score');
+            if (sa) sa.style.visibility = 'hidden';
+          } else if (hideScoreSide === 2) {
+            const sb = clone.querySelector('#waitstate_b_score');
+            if (sb) sb.style.visibility = 'hidden';
+          }
+          if (onlyScoreSide === 1 || onlyScoreSide === 2) {
+            clone.style.setProperty('background', 'none', 'important');
+            clone.style.setProperty('border', 'none', 'important');
+            clone.style.setProperty('box-shadow', 'none', 'important');
+            clone.style.setProperty('visibility', 'hidden', 'important');
+            const targetScore = clone.querySelector(onlyScoreSide === 1 ? '#waitstate_a_score' : '#waitstate_b_score');
+            if (targetScore) targetScore.style.setProperty('visibility', 'visible', 'important');
+          }
+          setTxt('waitstate_a_desc', forfeitInfo.p1.active ? '' : discDesc);
+          setTxt('waitstate_b_desc', forfeitInfo.p2.active ? '' : discDesc);
+          const pa = clone.querySelector('#waitstate_a');
+          const pb = clone.querySelector('#waitstate_b');
+          if (pa) pa.classList.toggle('disconnected', !forfeitInfo.p1.active);
+          if (pb) pb.classList.toggle('disconnected', !forfeitInfo.p2.active);
+          const avA = clone.querySelector('#waitstate_a_avatar');
+          const avB = clone.querySelector('#waitstate_b_avatar');
+          if (avA) {
+            const fbA = defaultAvatarUrl(forfeitInfo.p1).replace(/'/g, "\\'");
+            avA.setAttribute('src', avatarUrl(forfeitInfo.p1));
+            avA.setAttribute('onerror', `this.onerror=null;this.src='${fbA}'`);
+          }
+          if (avB) {
+            const fbB = defaultAvatarUrl(forfeitInfo.p2).replace(/'/g, "\\'");
+            avB.setAttribute('src', avatarUrl(forfeitInfo.p2));
+            avB.setAttribute('onerror', `this.onerror=null;this.src='${fbB}'`);
+          }
+          setHtml('waitstate_next', `NEXT ROUND STARTS IN <span>${countdownNum}</span>`);
+          return bridge.capturePage({
+            isWaitstate: true,
+            waitstatePlayers: [forfeitInfo.p1, forfeitInfo.p2],
+            headHtml: wsHeadHtml,
+            htmlClass: wsHtmlClass,
+            htmlStyle: wsHtmlStyle,
+            bodyClass: wsBodyClass,
+            bodyStyle: wsBodyStyle,
+            bodyDataAttrs: wsBodyDataAttrs,
+            resultsHtml: clone.outerHTML,
+            footerHtml: '',
+          });
+        };
+
+        const loadWsImg = (url) =>
+          url
+            ? new Promise((resolve) => {
+              const im = new Image();
+              im.onload = () => resolve(im);
+              im.onerror = () => resolve(null);
+              im.src = url;
+            })
+            : Promise.resolve(null);
+
+        const scoredSideWs =
+          forfeitInfo.afterS1 > forfeitInfo.beforeS1
+            ? 1
+            : forfeitInfo.afterS2 > forfeitInfo.beforeS2
+              ? 2
+              : 0;
+        const cap3 = await captureWaitstateVariant({ s1: forfeitInfo.beforeS1, s2: forfeitInfo.beforeS2, countdownNum: 3 });
+        const cap2 = await captureWaitstateVariant({ s1: forfeitInfo.afterS1, s2: forfeitInfo.afterS2, countdownNum: 2 });
+        const cap1 = await captureWaitstateVariant({ s1: forfeitInfo.afterS1, s2: forfeitInfo.afterS2, countdownNum: 1 });
+        const capBlank = scoredSideWs
+          ? await captureWaitstateVariant({ s1: forfeitInfo.afterS1, s2: forfeitInfo.afterS2, countdownNum: 2, hideScoreSide: scoredSideWs })
+          : null;
+        const capOldDigit = scoredSideWs
+          ? await captureWaitstateVariant({ s1: forfeitInfo.beforeS1, s2: forfeitInfo.beforeS2, countdownNum: 3, onlyScoreSide: scoredSideWs })
+          : null;
+        const capNewDigit = scoredSideWs
+          ? await captureWaitstateVariant({ s1: forfeitInfo.afterS1, s2: forfeitInfo.afterS2, countdownNum: 2, onlyScoreSide: scoredSideWs })
+          : null;
+        const img3 = await loadWsImg(cap3?.dataUrl);
+        const img2 = await loadWsImg(cap2?.dataUrl);
+        const img1 = await loadWsImg(cap1?.dataUrl);
+        const imgBlank = capBlank ? await loadWsImg(capBlank.dataUrl) : null;
+        const imgOldDigit = capOldDigit ? await loadWsImg(capOldDigit.dataUrl) : null;
+        const imgNewDigit = capNewDigit ? await loadWsImg(capNewDigit.dataUrl) : null;
+        const wsScoreRect =
+          scoredSideWs === 1
+            ? (cap2?.scoreRectA || cap3?.scoreRectA || null)
+            : scoredSideWs === 2
+              ? (cap2?.scoreRectB || cap3?.scoreRectB || null)
+              : null;
+        const wsAvatarRectA = cap2?.avatarRectA || cap3?.avatarRectA || null;
+        const wsAvatarRectB = cap2?.avatarRectB || cap3?.avatarRectB || null;
+
+        // Decode TETR.IO's animated /res/noise.gif (6 frames, 100ms each) so the disconnected
+        // avatar static overlay animates identically to the live engine instead of freezing on frame 0.
+        const loadNoiseFrames = async () => {
+          const out = [];
+          try {
+            if (typeof ImageDecoder === 'function') {
+              const res = await fetch('/res/noise.gif');
+              if (res.ok) {
+                const buf = await res.arrayBuffer();
+                const dec = new ImageDecoder({ data: buf, type: 'image/gif' });
+                await dec.tracks.ready;
+                const count = dec.tracks.selectedTrack?.frameCount || 0;
+                for (let fi = 0; fi < count; fi++) {
+                  const { image } = await dec.decode({ frameIndex: fi });
+                  const c = document.createElement('canvas');
+                  c.width = image.displayWidth || 32;
+                  c.height = image.displayHeight || 32;
+                  c.getContext('2d').drawImage(image, 0, 0);
+                  image.close();
+                  out.push(c);
+                }
+                dec.close();
+              }
+            }
+          } catch { }
+          if (!out.length) {
+            // Deterministic fallback grain matching 32x32 GIF
+            for (let fi = 0; fi < 6; fi++) {
+              const c = document.createElement('canvas');
+              c.width = 32;
+              c.height = 32;
+              const cx2 = c.getContext('2d');
+              const imgData = cx2.createImageData(32, 32);
+              let seed = (fi + 1) * 2654435761;
+              for (let p = 0; p < imgData.data.length; p += 4) {
+                seed = (seed * 1664525 + 1013904223) >>> 0;
+                const v = (seed >>> 24) & 255;
+                imgData.data[p] = v;
+                imgData.data[p + 1] = v;
+                imgData.data[p + 2] = v;
+                imgData.data[p + 3] = 255;
+              }
+              cx2.putImageData(imgData, 0, 0);
+              out.push(c);
+            }
+          }
+          return out;
+        };
+        const noiseFrames =
+          !forfeitInfo.p1.active || !forfeitInfo.p2.active ? await loadNoiseFrames() : [];
+
+        if (img3 || img2 || img1) {
+          const wsTop = Number(cap3?.top ?? cap2?.top ?? cap1?.top ?? height * 0.25);
+          const wsBottom = Number(cap3?.bottom ?? cap2?.bottom ?? cap1?.bottom ?? height * 0.75);
+          const wsCenterY = (wsTop + wsBottom) / 2;
+          const wsHalfH = Math.max(1, (wsBottom - wsTop) / 2);
+          const scoreChanged =
+            forfeitInfo.beforeS1 !== forfeitInfo.afterS1 || forfeitInfo.beforeS2 !== forfeitInfo.afterS2;
+
+          const easeOutWs = (t) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 2.2);
+          const easeInWs = (t) => Math.pow(Math.max(0, Math.min(1, t)), 2.2);
+
+          const wsOpenEnd = 0.4;
+          const wsTick3End = 1.4;
+          const wsTick2End = 2.4;
+          const wsTick1End = 3.4;
+          const wsCloseEnd = 3.8;
+          const wsFrames = Math.round(fps * wsCloseEnd);
+          let wsSimSteps = 0;
+          let played3 = false;
+          let played2 = false;
+          let played1 = false;
+
+          for (let wf = 0; wf < wsFrames; wf++) {
+            const targetStep = Math.round(((wf + 1) * 60) / fps);
+            while (wsSimSteps < targetStep) {
+              window.__timeline.step(1000 / 60);
+              wsSimSteps++;
+            }
+            for (let s = 0; s < 4; s++) await Promise.resolve();
+            if (window.__offlineBgmJobs?.size) {
+              await Promise.allSettled([...window.__offlineBgmJobs]);
+            }
+
+            const tSec = wf / fps;
+            if (!played3 && tSec >= wsOpenEnd) {
+              played3 = true;
+              try { native.audio?.SePlay?.('timer2'); } catch { }
+            }
+            if (!played2 && tSec >= wsTick3End) {
+              played2 = true;
+              try {
+                native.audio?.SePlay?.('timer2');
+                if (scoreChanged) native.audio?.SePlay?.('showscore');
+              } catch { }
+            }
+            if (!played1 && tSec >= wsTick2End) {
+              played1 = true;
+              try { native.audio?.SePlay?.('timer2'); } catch { }
+            }
+
+            for (const it of boardItems) {
+              if (it.node && !it.node.destroyed) {
+                it.node.alpha = 0;
+                it.node.visible = false;
+              }
+            }
+            const scoredSide =
+              forfeitInfo.afterS1 > forfeitInfo.beforeS1
+                ? 1
+                : forfeitInfo.afterS2 > forfeitInfo.beforeS2
+                  ? 2
+                  : 0;
+            renderStageAndScore(0, false, true);
+            if (showScoreboard && scoreboard) {
+              if (tSec >= wsTick3End) {
+                drawMatchScoreboard({
+                  s1: forfeitInfo.afterS1,
+                  s2: forfeitInfo.afterS2,
+                  flashSide: scoredSide,
+                  flashElapsedSec: tSec - wsTick3End,
+                });
+              } else {
+                drawMatchScoreboard({
+                  s1: forfeitInfo.beforeS1,
+                  s2: forfeitInfo.beforeS2,
+                  flashSide: 0,
+                });
+              }
+            }
+
+            const activeImg = (tSec < wsTick3End ? img3 : tSec < wsTick2End ? img2 : img1) || img2 || img1 || img3;
+            let clipFrac = 1;
+            let shiftY = 0;
+            let alpha = 1;
+            let pinkFlash = 0;
+            if (tSec < wsOpenEnd) {
+              const u = easeOutWs(tSec / wsOpenEnd);
+              clipFrac = u;
+              shiftY = (1 - u) * (wsHalfH * 0.25);
+              alpha = u;
+              pinkFlash = 1 - u;
+            } else if (tSec >= wsTick1End) {
+              const u = easeInWs((tSec - wsTick1End) / (wsCloseEnd - wsTick1End));
+              clipFrac = 1 - u;
+              shiftY = -u * (wsHalfH * 0.25);
+              alpha = 1 - u;
+            }
+            if (alpha > 0.005 && clipFrac > 0.005) {
+              ctx.save();
+              ctx.globalAlpha = alpha;
+              if (tSec < wsOpenEnd || tSec >= wsTick1End) {
+                const visHalf = wsHalfH * clipFrac;
+                const drawTop = Math.max(0, wsCenterY - visHalf);
+                const drawH = Math.min(height - drawTop, visHalf * 2);
+                ctx.beginPath();
+                ctx.rect(0, drawTop + shiftY, width, drawH);
+                ctx.clip();
+              }
+              const rollDur = 0.45;
+              const isRolling = Boolean(
+                scoreChanged &&
+                imgBlank &&
+                imgOldDigit &&
+                imgNewDigit &&
+                wsScoreRect &&
+                tSec >= wsTick3End &&
+                tSec < wsTick3End + rollDur
+              );
+              // Draw imgBlank as the base while rolling so the backdrop alpha is never doubled
+              ctx.drawImage(isRolling ? imgBlank : activeImg, 0, shiftY, width, height);
+              if (isRolling) {
+                const ruRaw = (tSec - wsTick3End) / rollDur;
+                const ru = 1 - Math.pow(1 - Math.max(0, Math.min(1, ruRaw)), 3);
+                const padX = 8 * (width / 1280);
+                const padY = 4 * (height / 720);
+                const rx = Math.max(0, wsScoreRect.x - padX);
+                const ry = Math.max(0, wsScoreRect.y - padY);
+                const rw = Math.min(width - rx, wsScoreRect.width + padX * 2);
+                const rh = Math.min(height - ry, wsScoreRect.height + padY * 2);
+                const travel = rh * 0.85;
+                const srcScaleX = imgOldDigit.width / width;
+                const srcScaleY = imgOldDigit.height / height;
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(rx, ry + shiftY, rw, rh);
+                ctx.clip();
+                // Old score (transparent cutout) slides up & fades out
+                ctx.save();
+                ctx.globalAlpha = alpha * (1 - ru);
+                ctx.drawImage(
+                  imgOldDigit,
+                  rx * srcScaleX,
+                  ry * srcScaleY,
+                  rw * srcScaleX,
+                  rh * srcScaleY,
+                  rx,
+                  ry + shiftY - ru * travel,
+                  rw,
+                  rh
+                );
+                ctx.restore();
+                // New score (transparent cutout) slides up from below & fades in
+                ctx.save();
+                ctx.globalAlpha = alpha * ru;
+                ctx.drawImage(
+                  imgNewDigit,
+                  rx * srcScaleX,
+                  ry * srcScaleY,
+                  rw * srcScaleX,
+                  rh * srcScaleY,
+                  rx,
+                  ry + shiftY + (1 - ru) * travel,
+                  rw,
+                  rh
+                );
+                ctx.restore();
+                ctx.restore();
+              }
+              // Animate TETR.IO's /res/noise.gif (10fps, opacity 0.25, color-burn) over disconnected avatar(s)
+              if (noiseFrames.length > 0) {
+                const nFrame = noiseFrames[Math.floor(tSec * 10) % noiseFrames.length];
+                const drawDiscNoise = (ar) => {
+                  if (!ar || !nFrame) return;
+                  const rad = 6 * (height / 720);
+                  ctx.save();
+                  ctx.beginPath();
+                  if (typeof ctx.roundRect === 'function') {
+                    ctx.roundRect(ar.x, ar.y + shiftY, ar.width, ar.height, rad);
+                  } else {
+                    ctx.rect(ar.x, ar.y + shiftY, ar.width, ar.height);
+                  }
+                  ctx.clip();
+                  ctx.globalCompositeOperation = 'color-burn';
+                  ctx.globalAlpha = alpha * 0.25;
+                  ctx.drawImage(nFrame, ar.x, ar.y + shiftY, ar.width, ar.height);
+                  ctx.restore();
+                };
+                if (!forfeitInfo.p1.active) drawDiscNoise(wsAvatarRectA);
+                if (!forfeitInfo.p2.active) drawDiscNoise(wsAvatarRectB);
+              }
+              if (pinkFlash > 0.01) {
+                ctx.fillStyle = `rgba(255, 73, 155, ${(pinkFlash * 0.7).toFixed(3)})`;
+                ctx.fillRect(0, wsTop + shiftY, width, wsBottom - wsTop);
+              }
+              ctx.restore();
+            }
+
+            drawNowPlayingToast();
+            await emitFrame();
+            const wsPreviewInterval = Math.max(10, Math.round(fps / 4));
+            if (wf % wsPreviewInterval === 0) {
+              const elapsedWall = (window.__timeline.wallNow() - wallStart) / 1000;
+              const renderedSec = encodedCount / fps;
+              previewCtx.drawImage(canvas, 0, 0, 320, 180);
+              bridge.sendProgress({
+                stage: `Rendering round ${roundNum}/${roundCount} (MATCH SUSPENDED)`,
+                progress: videoProgress(),
+                renderedSeconds: renderedSec,
+                frame: encodedCount,
+                speed: elapsedWall > 0.1 ? renderedSec / elapsedWall : 0,
+                round: roundNum,
+                totalRounds: roundCount,
+                previewDataUrl: previewCanvas.toDataURL('image/jpeg', 0.65),
+              });
+              await window.__timeline.yield();
+            }
+          }
+          try { native.audio?.BgmSetLowPass?.(false); } catch { }
+          if (scoreChanged) skipRoundFlash = true;
+        }
+      }
+
+      // Return to #multilog and wait past TETR.IO's 500ms/1000ms exit cleanup timers (which clear
+      // the active replay array `ta` and call `endNow()`) before clicking the next round.
+      // Shift the timeline origin forward by the silent gap so recorded audio stays locked to video.
+      if (!isFinalRound && rIdx + 1 < targetRounds.length) {
+        ensureResultBgmDeferred();
+        const gapStartTime = window.__timeline.time;
+        const savedSfxLen = window.__offlineSfx?.length || 0;
+        try {
+          const exitBtn = document.getElementById('exit_replay');
+          if (exitBtn) exitBtn.click();
+        } catch { }
+        for (let w = 0; w < 240; w++) {
+          window.__timeline.step(1000 / 60);
+          await Promise.resolve();
+          const replayHidden = document.getElementById('replay')?.classList.contains('hidden');
+          const btns = document.querySelectorAll('#multilog .multilog_result');
+          if (w >= 75 && replayHidden && btns[targetRounds[rIdx + 1] - 1]?.offsetParent !== null) break;
+        }
+        if (window.__offlineSfx && window.__offlineSfx.length > savedSfxLen) {
+          window.__offlineSfx.length = savedSfxLen;
+        }
+        window.__timeline.advanceOrigin?.(window.__timeline.time - gapStartTime);
+        window.__trdrAutoNextInto = null;
+      }
+      window.__trdrMuteWindow = prevMuteWin;
+    }
+
     roundRanges.push({
       round: roundNum,
       startFrame: roundStartFrame,
       endFrame: encodedCount,
       audioStartSec: rangeAudioStart,
-      audioEndSec,
+      audioEndSec: rangeAudioStart + (encodedCount - roundStartFrame) / fps,
     });
-    if (!roundFinished) finishedAll = false;
+
     if (isLastChosen && (shouldShowWinnerScreen || shouldShowResultScreen) && customBgmEndFrame === null) customBgmEndFrame = encodedCount;
     if (shouldMuteInterRoundBgm) restoreInterRoundBgm = restoreResultBgm;
 
@@ -2260,7 +3105,7 @@ window.__runReplayExport = async function ({
             for (let n = walker.nextNode(); n; n = walker.nextNode()) {
               if (/\bVERSUS\b/i.test(n.nodeValue)) n.nodeValue = n.nodeValue.replace(/\bVERSUS\b/gi, matchName);
             }
-          } catch {}
+          } catch { }
         }
         const captured = await captureRes(resEl, { roundCount });
         resultRoundsTop = typeof captured === 'object' && captured ? Number(captured.roundsTop) || 0 : 0;

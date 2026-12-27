@@ -211,26 +211,45 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
     }
 
     onProgress({ stage: 'Finalizing local cache...', progress: 0.9, files: filesCount, bytes: bytesDownloaded });
-    // Cache all seasonal snow backgrounds (/res/bg/snowbgs/1..16.jpg)
+    // Pre-cache seasonal snow backgrounds (/res/bg/snowbgs/1..16.jpg) and Workshop Crafting assets
+    const extraStaticUrls = [
+      'https://tetr.io/res/bgm/cross-strike-dispatch.mp3',
+      'https://tetr.io/res/elf-graphics.png',
+      'https://tetr.io/res/frosty2023-snowcaps.png',
+      'https://tetr.io/res/zenith-mods/elf.png',
+      'https://tetr.io/res/zenith-mods/elf-back.png',
+      'https://tetr.io/res/skins/board/zenith/frosty/base.png',
+      'https://tetr.io/res/skins/board/frosty2023/grid.png',
+      'https://tetr.io/res/crystal.png',
+      'https://tetr.io/res/noise.gif',
+    ];
     for (let bgIdx = 1; bgIdx <= 16; bgIdx++) {
-      const bgUrl = `https://tetr.io/res/bg/snowbgs/${bgIdx}.jpg`;
-      const bgKey = `GET ${bgUrl}`;
-      if (manifest.entries[bgKey]) continue;
+      extraStaticUrls.push(`https://tetr.io/res/bg/snowbgs/${bgIdx}.jpg`);
+    }
+    for (const extraUrl of extraStaticUrls) {
+      const extraKey = `GET ${extraUrl}`;
+      if (manifest.entries[extraKey]) continue;
       try {
-        const res = await net.fetch(bgUrl);
+        const res = await net.fetch(extraUrl);
         if (res.ok) {
           const buf = Buffer.from(await res.arrayBuffer());
           const hash = sha256(buf);
           await fs.writeFile(path.join(objectsDir, hash), buf);
-          manifest.entries[bgKey] = { hash, status: 200, type: res.headers.get('content-type') || 'image/jpeg' };
+          manifest.entries[extraKey] = {
+            hash,
+            status: 200,
+            type: res.headers.get('content-type') || 'application/octet-stream',
+          };
         }
       } catch {}
     }
-    // Preserve previously cached static media/background tiles (/res/panelsoil/, /res/bgm/, /res/sfx/, /res/bg/snowbgs/)
+    // Preserve previously cached unversioned static media/background tiles (/res/panelsoil/, /res/bgm/, /res/sfx/, /res/bg/snowbgs/)
+    // Skip versioned ?hv=... entries so stale files from older TETR.IO builds are not carried forward.
     try {
       const prevManifest = JSON.parse(await fs.readFile(path.join(absCache, 'manifest.json'), 'utf8'));
       for (const [k, entry] of Object.entries(prevManifest?.entries || {})) {
         if (manifest.entries[k] || !entry?.hash) continue;
+        if (k.includes('?hv=')) continue;
         if (!/\/res\/(panelsoil|bgm|sfx|bg\/snowbgs)\//.test(k)) continue;
         const srcObj = path.join(absCache, 'objects', entry.hash);
         const dstObj = path.join(objectsDir, entry.hash);

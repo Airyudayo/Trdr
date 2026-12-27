@@ -119,7 +119,17 @@ async function readReplay(filePath, { swapSides = false } = {}) {
 
     const lb1 = leaderboard.find((p) => (p.username || p.user?.username || '').toUpperCase() === p1Name) || leaderboard[0];
     const lb2 = leaderboard.find((p) => (p.username || p.user?.username || '').toUpperCase() === p2Name) || leaderboard[1];
-    const winner = s1 > s2 ? p1Name : s2 > s1 ? p2Name : ((lb1?.wins || 0) >= (lb2?.wins || 0) ? p1Name : p2Name);
+    const hasForfeitOrDisconnect = rawRounds.some((rd) =>
+      (Array.isArray(rd) ? rd : [rd]).some((e) => {
+        const evs = e?.replay?.events || e?.events || [];
+        const endEv = evs.find((ev) => ev?.type === 'end');
+        const rsn = e?.replay?.results?.gameoverreason || endEv?.data?.gameoverreason;
+        return rsn === 'disconnect' || rsn === 'forfeit';
+      })
+    );
+    const finalS1 = hasForfeitOrDisconnect && typeof lb1?.wins === 'number' ? Math.max(s1, lb1.wins) : s1;
+    const finalS2 = hasForfeitOrDisconnect && typeof lb2?.wins === 'number' ? Math.max(s2, lb2.wins) : s2;
+    const winner = finalS1 > finalS2 ? p1Name : finalS2 > finalS1 ? p2Name : ((lb1?.wins || 0) >= (lb2?.wins || 0) ? p1Name : p2Name);
 
     scoreboard = {
       title,
@@ -127,8 +137,8 @@ async function readReplay(filePath, { swapSides = false } = {}) {
       p2Name,
       perRound,
       final: {
-        s1,
-        s2,
+        s1: finalS1,
+        s2: finalS2,
         winner,
         winnerSide: winner === p1Name ? 1 : 2,
         p1Stats: {

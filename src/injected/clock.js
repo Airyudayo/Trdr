@@ -91,6 +91,10 @@
     get time() {
       return time;
     },
+    // Shift origin forward after silent cleanup ticks so recorded audio stays locked to video frames
+    advanceOrigin(ms) {
+      if (active && Number.isFinite(ms) && ms > 0) origin += ms;
+    },
     wallNow: native.now,
     freeze() {
       if (active) return;

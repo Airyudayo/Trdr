@@ -33,7 +33,7 @@ function extractYouTubeId(urlStr) {
       const m = u.pathname.match(/^\/(?:shorts|live|embed)\/([^/?#]+)/);
       if (m) return m[1];
     }
-  } catch {}
+  } catch { }
   return null;
 }
 
@@ -52,11 +52,11 @@ function runProcess(cmd, args) {
   });
 }
 
-async function ensureYtDlp(cacheDir, onProgress = () => {}) {
+async function ensureYtDlp(cacheDir, onProgress = () => { }) {
   try {
     await runProcess('yt-dlp', ['--version']);
     return 'yt-dlp';
-  } catch {}
+  } catch { }
   const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
   const binDir = path.join(path.dirname(path.resolve(cacheDir)), 'bin');
   const localBin = path.join(binDir, binName);
@@ -87,7 +87,7 @@ async function fetchYouTubeTitle(urlStr) {
   }
 }
 
-async function resolveCustomMediaUrl(rawValue, kind, cacheDir, onProgress = () => {}) {
+async function resolveCustomMediaUrl(rawValue, kind, cacheDir, onProgress = () => { }) {
   const val = String(rawValue || '').trim();
   if (!val || !/^https?:\/\//i.test(val)) return { path: val, title: '' };
 
@@ -110,9 +110,9 @@ async function resolveCustomMediaUrl(rawValue, kind, cacheDir, onProgress = () =
             const ytDlp = await ensureYtDlp(cacheDir, onProgress);
             const { stdout } = await runProcess(ytDlp, ['--no-playlist', '--get-title', val]);
             title = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() || '';
-          } catch {}
+          } catch { }
         }
-        if (title) await fsp.writeFile(titleFile, title).catch(() => {});
+        if (title) await fsp.writeFile(titleFile, title).catch(() => { });
       }
       return { path: filePath, title };
     }
@@ -142,7 +142,7 @@ async function resolveCustomMediaUrl(rawValue, kind, cacheDir, onProgress = () =
     const outPath = path.join(mediaDir, `${hash}${ext}`);
     await fsp.writeFile(outPath, Buffer.from(await res.arrayBuffer()));
     const rawName = decodeURIComponent(path.basename(new URL(val).pathname, ext));
-    await fsp.writeFile(titleFile, rawName).catch(() => {});
+    await fsp.writeFile(titleFile, rawName).catch(() => { });
     return { path: outPath, title: rawName };
   }
 
@@ -163,14 +163,14 @@ async function resolveCustomMediaUrl(rawValue, kind, cacheDir, onProgress = () =
   const { stdout } = await runProcess(ytDlp, ytArgs);
   let title = stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('[')).pop() || '';
   if (!title) title = await fetchYouTubeTitle(val);
-  if (title) await fsp.writeFile(titleFile, title).catch(() => {});
+  if (title) await fsp.writeFile(titleFile, title).catch(() => { });
   const saved = (await fsp.readdir(mediaDir).catch(() => []))
     .find((f) => f.startsWith(`${hash}.`) && !f.endsWith('.title') && !f.endsWith('.part'));
   if (!saved) throw new Error('yt-dlp finished but no audio file was produced.');
   return { path: path.join(mediaDir, saved), title };
 }
 
-async function resolveCustomBgmList(videoOverrides, cacheDir, onProgress = () => {}) {
+async function resolveCustomBgmList(videoOverrides, cacheDir, onProgress = () => { }) {
   const rawList = Array.isArray(videoOverrides.custombgmlist) && videoOverrides.custombgmlist.length > 0
     ? videoOverrides.custombgmlist
     : (videoOverrides.custombgm ? [{ source: videoOverrides.custombgm, title: '', artist: '' }] : []);
@@ -215,7 +215,7 @@ async function assertOutputWritable(absOutput) {
   } catch (err) {
     throw new Error(
       `Can't write to the output folder "${outDir}" (${err.code || err.message}). ` +
-        'Pick another folder, or allow Trdr in Windows Security > Controlled folder access.'
+      'Pick another folder, or allow Trdr in Windows Security > Controlled folder access.'
     );
   }
   if (fs.existsSync(absOutput)) {
@@ -225,10 +225,10 @@ async function assertOutputWritable(absOutput) {
     } catch (err) {
       throw new Error(
         `"${path.basename(absOutput)}" is open in another program or read-only (${err.code || err.message}). ` +
-          'Close it (video player, editor, Discord upload) or choose another file name.'
+        'Close it (video player, editor, Discord upload) or choose another file name.'
       );
     } finally {
-      await fh?.close().catch(() => {});
+      await fh?.close().catch(() => { });
     }
   }
 }
@@ -417,6 +417,28 @@ async function resolveVideoEncoder(ffmpegPath, requested = 'auto', crf = 18, onP
 }
 
 function createCapturePageHandler({ ses, width, height, isZenith }) {
+  const liveAvatarCache = new Map();
+  const resolveLiveAvatarUrl = async (meta) => {
+    if (!meta || meta.role === 'anon' || (!meta.id && !meta.username)) return null;
+    const key = String(meta.id || meta.username).toLowerCase();
+    if (liveAvatarCache.has(key)) return liveAvatarCache.get(key);
+    let url = null;
+    try {
+      const lookup = encodeURIComponent(String(meta.username || meta.id).toLowerCase());
+      const res = await fetch(`https://ch.tetr.io/api/users/${lookup}`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const u = json?.data;
+        if (u?._id && u?.avatar_revision) {
+          url = `https://tetr.io/user-content/avatars/${u._id}.jpg?rv=${u.avatar_revision}`;
+        }
+      }
+    } catch { }
+    liveAvatarCache.set(key, url);
+    return url;
+  };
   return async (_ev, payload) => {
     if (!payload || typeof payload.resultsHtml !== 'string') return null;
     let offWin = null;
@@ -446,13 +468,22 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
       const footerBg = isZenith ? 'rgba(24, 28, 39, 0.92)' : 'rgba(24, 38, 28, 0.92)';
       const footerBorder = isZenith ? 'rgba(101, 116, 151, 0.55)' : 'rgba(110, 175, 125, 0.48)';
       const footerTextCol = isZenith ? '#b8c8eb' : '#d8f3dc';
-      const extraCss = payload.isProfileModal
+      const extraCss = payload.isWaitstate
         ? `
+        html, body { width: 100% !important; height: 100% !important; background: transparent !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
+        #waitstate { display: block !important; opacity: 1 !important; animation: none !important; transition: none !important; }
+        #waitstate::after, #waitstate_header, #waitstate_description, #waitstate_vs, #waitstate_a, #waitstate_b, #waitstate_next { animation: none !important; transition: none !important; }
+        #waitstate_forfeit_shade, #waitstate_forfeit_true { display: none !important; }
+        #waitstate_next { white-space: nowrap !important; }
+        .waitstate_player.disconnected > div::after { display: none !important; }
+      `
+        : payload.isProfileModal
+          ? `
         html, body { width: 100% !important; height: 100% !important; background: transparent !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
         .oob_modal.tetra_modal { position: relative !important; top: 0 !important; left: 0 !important; transform: none !important; margin: 24px !important; opacity: 1 !important; animation: none !important; transition: none !important; max-height: none !important; background-color: rgba(36, 62, 37, 0.91) !important; }
         .tetra_modal_close, .tetra_modal_action, .tetra_modal_jump { display: none !important; }
       `
-        : `
+          : `
         html, body { width: 100% !important; height: 100% !important; background: transparent !important; overflow: hidden !important; margin: 0 !important; padding: 0 !important; }
         #results { position: fixed !important; ${payload.isFullStats ? 'top: 0 !important; left: 0 !important; right: 0 !important; bottom: auto !important; height: auto !important; max-height: none !important; overflow: visible !important;' : 'inset: 0 !important; overflow: hidden !important; justify-content: safe center !important;'} margin: 0 auto !important; padding: ${payload.isFullStats ? '1.2vh 0 64px 0' : (isZenith ? '1.2vh 0 44px 0' : '2.5vh 0 44px 0')} !important; display: flex !important; flex-direction: column !important; align-items: center !important; zoom: ${isZenith ? '0.66' : '0.84'} !important; background: transparent !important; opacity: 1 !important; transform: none !important; transition: none !important; animation: none !important; }
         #results > .scroller_block { margin-left: auto !important; margin-right: auto !important; }
@@ -466,6 +497,22 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
         #handling_item_sdf::after { content: 'X'; opacity: .3; font-size: .6em; text-shadow: none; }
         #results_starter_anchor, #results_replayinfo_anchor, .watchreplay, .tweetreplay, .downloadreplay, #resubmitreplay_results, .disputed_submission, .retry_submission, #ceriad-soloresults-lb, #multilog_back, #multilog_download, #multilog_watch { display: none !important; }
       `;
+      if (payload.isWaitstate && Array.isArray(payload.waitstatePlayers)) {
+        const liveA = await resolveLiveAvatarUrl(payload.waitstatePlayers[0]);
+        const liveB = await resolveLiveAvatarUrl(payload.waitstatePlayers[1]);
+        if (liveA) {
+          payload.resultsHtml = payload.resultsHtml.replace(
+            /(<img[^>]*id="waitstate_a_avatar"[^>]*src=")[^"]*(")/i,
+            `$1${liveA}$2`
+          );
+        }
+        if (liveB) {
+          payload.resultsHtml = payload.resultsHtml.replace(
+            /(<img[^>]*id="waitstate_b_avatar"[^>]*src=")[^"]*(")/i,
+            `$1${liveB}$2`
+          );
+        }
+      }
       const html = `<!DOCTYPE html><html class="${payload.htmlClass || ''}" style="${payload.htmlStyle || ''}"><head><base href="https://tetr.io/">${payload.headHtml || ''}<style>${extraCss}</style></head><body class="${payload.bodyClass || ''}" style="${payload.bodyStyle || ''}" ${payload.bodyDataAttrs || ''}>${payload.resultsHtml}${payload.footerHtml || ''}</body></html>`;
       await offWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`, {
         baseURLForDataURL: 'https://tetr.io/',
@@ -477,6 +524,51 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
             .then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 220)))))`
         )
         .catch(() => { });
+      if (payload.isWaitstate) {
+        const wsBounds = await offWin.webContents
+          .executeJavaScript(`(() => {
+            const el = document.getElementById('waitstate');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            const nextEl = document.getElementById('waitstate_next');
+            const nr = nextEl ? nextEl.getBoundingClientRect() : r;
+            const top = Math.min(r.top, nr.top);
+            const bottom = Math.max(r.bottom, nr.bottom + 8);
+            const rectOf = (id) => {
+              const sEl = document.getElementById(id);
+              if (!sEl) return null;
+              const sr = sEl.getBoundingClientRect();
+              return { x: sr.left, y: sr.top, width: sr.width, height: sr.height };
+            };
+            return {
+              top,
+              bottom,
+              height: bottom - top,
+              scoreRectA: rectOf('waitstate_a_score'),
+              scoreRectB: rectOf('waitstate_b_score'),
+              avatarRectA: rectOf('waitstate_a_avatar'),
+              avatarRectB: rectOf('waitstate_b_avatar'),
+            };
+          })()`)
+          .catch(() => null);
+        latestImage = null;
+        offWin.webContents.invalidate();
+        for (let i = 0; i < 20; i++) {
+          if (latestImage) break;
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        const pageImg = await offWin.webContents.capturePage();
+        if (!pageImg || pageImg.isEmpty()) return null;
+        return {
+          dataUrl: pageImg.toDataURL(),
+          top: wsBounds?.top ?? 0,
+          bottom: wsBounds?.bottom ?? height,
+          scoreRectA: wsBounds?.scoreRectA || null,
+          scoreRectB: wsBounds?.scoreRectB || null,
+          avatarRectA: wsBounds?.avatarRectA || null,
+          avatarRectB: wsBounds?.avatarRectB || null,
+        };
+      }
       if (payload.isProfileModal) {
         const modalRect = await offWin.webContents
           .executeJavaScript(`(() => {
@@ -609,7 +701,7 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
       }
       await offWin.webContents
         .executeJavaScript('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 120))))')
-        .catch(() => {});
+        .catch(() => { });
       latestImage = null;
       offWin.webContents.invalidate();
       for (let i = 0; i < 20; i++) {
@@ -642,7 +734,7 @@ function createCapturePageHandler({ ses, width, height, isZenith }) {
               if (ft) ft.style.setProperty('display', 'none', 'important');
               requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 60)));
             })`)
-            .catch(() => {});
+            .catch(() => { });
           latestImage = null;
           offWin.webContents.invalidate();
           for (let j = 0; j < 20; j++) {
@@ -1086,11 +1178,11 @@ async function renderReplay({
       const entries = await fsp.readdir(outDir, { withFileTypes: true });
       for (const ent of entries) {
         if (ent.isDirectory() && ent.name.startsWith('.tetrio-render-tmp-')) {
-          await fsp.rm(path.join(outDir, ent.name), { recursive: true, force: true }).catch(() => {});
+          await fsp.rm(path.join(outDir, ent.name), { recursive: true, force: true }).catch(() => { });
         }
       }
-    } catch {}
-    await ses.clearCache().catch(() => {});
+    } catch { }
+    await ses.clearCache().catch(() => { });
   }
 }
 
@@ -1157,27 +1249,34 @@ function createClipServer({ cacheDir, emit }) {
   const width = 1280;
   const height = 720;
   const fps = 30;
-  let session = null; // { key, win, ses, parsed, isZenith, resolvedEncoder, cur }
+  let session = null; // { key, win, ses, parsed, isZenith, resolvedEncoder, cur, ipcRegistered }
   let queued = null;
   let running = false;
+  let gen = 0;
 
   const closeSession = async () => {
     const s = session;
     session = null;
     if (!s) return;
-    ipcMain.removeListener('render:progress', s.onProgressIpc);
-    ipcMain.removeListener('render:encoder-mode', s.onEncoderModeIpc);
-    ipcMain.removeHandler('render:video-chunk');
-    ipcMain.removeHandler('render:raw-frame');
-    ipcMain.removeHandler('render:audio-chunk');
+    if (s.ipcRegistered) {
+      ipcMain.removeListener('render:progress', s.onProgressIpc);
+      ipcMain.removeListener('render:encoder-mode', s.onEncoderModeIpc);
+      ipcMain.removeHandler('render:video-chunk');
+      ipcMain.removeHandler('render:raw-frame');
+      ipcMain.removeHandler('render:audio-chunk');
+      s.ipcRegistered = false;
+    }
     try {
-      if (!s.win.isDestroyed()) s.win.destroy();
+      if (s.win && !s.win.isDestroyed()) s.win.destroy();
     } catch { }
-    await s.ses.clearCache().catch(() => { });
+    try {
+      await s.ses?.clearCache?.();
+    } catch { }
   };
 
-  const openSession = async (opts, key, progress) => {
+  const openSession = async (opts, key, progress, myGen) => {
     const parsed = await readReplay(opts.replayPath, { swapSides: Boolean(opts.swapSides) });
+    if (myGen !== gen) return null;
     const modeLower = String(parsed.mode || '').toLowerCase();
     const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
     const appearance = await buildTetrioPlusAppearance({
@@ -1199,8 +1298,9 @@ function createClipServer({ cacheDir, emit }) {
       videoOverrides: buildVideoOverrides(opts),
       customBackground: isZenith ? '' : String(opts.engineSettings?.custombg || ''),
     });
+    if (myGen !== gen) return null;
 
-    const s = { key, ses, parsed, isZenith, ffmpegPath, resolvedEncoder, cur: null, win: null };
+    const s = { key, ses, parsed, isZenith, ffmpegPath, resolvedEncoder, cur: null, win: null, ipcRegistered: false };
     session = s; // set before registering IPC handlers, so a failed start can still be cleaned up
     const ensureVideoProc = (cur, mode) => {
       if (cur.videoProc) return;
@@ -1245,6 +1345,7 @@ function createClipServer({ cacheDir, emit }) {
       return writeTo(s.cur.videoProc.stdin, buf);
     });
     ipcMain.handle('render:audio-chunk', (_ev, buf) => (s.cur ? writeTo(s.cur.audioStream, buf) : null));
+    s.ipcRegistered = true;
 
     s.win = new BrowserWindow({
       width,
@@ -1272,7 +1373,7 @@ function createClipServer({ cacheDir, emit }) {
     return s;
   };
 
-  const renderOne = async (msg) => {
+  const renderOne = async (msg, myGen) => {
     const rawOpts = msg.options || {};
     const engineSettings = { ...(rawOpts.engineSettings || {}) };
     const id = msg.id;
@@ -1282,11 +1383,16 @@ function createClipServer({ cacheDir, emit }) {
       engineSettings.custombg = resolvedBg.path;
     }
     await resolveCustomBgmList(engineSettings, cacheDir, progress);
+    if (myGen !== gen) return null;
     const opts = { ...rawOpts, engineSettings };
     const key = JSON.stringify([opts.replayPath, opts.graphicsPreset || 'high', opts.appearancePath || '', Boolean(opts.swapSides), String(opts.engineSettings?.custombg || ''), opts.tetrioPlus || null]);
     if (!session || session.key !== key) {
       await closeSession();
-      await openSession(opts, key, progress);
+      const opened = await openSession(opts, key, progress, myGen);
+      if (!opened || myGen !== gen) {
+        await closeSession();
+        return null;
+      }
     }
     const s = session;
     const outputPath = path.resolve(msg.output);
@@ -1379,18 +1485,23 @@ function createClipServer({ cacheDir, emit }) {
         queued = null;
         let outputPath = null;
         let failure = null;
+        const myGen = gen;
         for (let attempt = 0; attempt < 2 && !outputPath; attempt++) {
+          if (myGen !== gen) break;
           const reused = Boolean(session);
           try {
-            outputPath = await renderOne(msg);
+            outputPath = await renderOne(msg, myGen);
+            if (!outputPath && myGen !== gen) break;
           } catch (err) {
             failure = err;
             await closeSession(); // start clean
             // a reused page can be left in a bad state: retry once in a fresh engine
-            if (!reused || queued) break;
+            if (!reused || queued || myGen !== gen) break;
           }
         }
-        if (outputPath) {
+        if (myGen !== gen) {
+          emit({ type: 'clip-error', id: msg.id, message: 'superseded' });
+        } else if (outputPath) {
           if (queued) emit({ type: 'clip-error', id: msg.id, message: 'superseded' });
           else emit({ type: 'clip-done', id: msg.id, outputPath });
         } else {
@@ -1410,6 +1521,7 @@ function createClipServer({ cacheDir, emit }) {
       drain();
     },
     async close() {
+      gen++;
       queued = null;
       await closeSession();
     },
