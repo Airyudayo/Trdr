@@ -3,6 +3,7 @@ const fsSync = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const { execFileSync } = require('node:child_process');
 const { BrowserWindow, session, net } = require('electron');
 const { patchTetrioClient } = require('./client-patcher');
 const { readReplay } = require('./replay');
@@ -18,6 +19,182 @@ function isAllowedTetrioUrl(rawUrl) {
   } catch {
     return false;
   }
+}
+
+const MAX_ENGINE_BACKUPS = 2; // keep at most 2 old backups + 1 active engine (3 versions total)
+
+function extractEngineHv(gameKey) {
+  const s = String(gameKey || '');
+  const m = s.match(/[?&]hv=([^&]+)/i);
+  return m ? m[1] : '';
+}
+
+function extractEngineBackupTag(gameKey) {
+  const hv = extractEngineHv(gameKey);
+  const datePart = hv.match(/(\d{8}T\d{6})/);
+  if (datePart) return datePart[1];
+  const clean = hv.replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 32);
+  return clean || String(Date.now());
+}
+
+async function parseBackupTimestamp(dirPath, dirName) {
+  try {
+    const raw = await fs.readFile(path.join(dirPath, 'manifest.json'), 'utf8');
+    const m = JSON.parse(raw);
+    const hv = extractEngineHv(m?.game);
+    const dm = hv.match(/(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/);
+    if (dm) {
+      return Date.UTC(+dm[1], +dm[2] - 1, +dm[3], +dm[4], +dm[5], +dm[6]);
+    }
+    const created = Date.parse(m?.created || '');
+    if (Number.isFinite(created) && created > 0) return created;
+  } catch { }
+  const nm = dirName.match(/(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/);
+  if (nm) {
+    return Date.UTC(+nm[1], +nm[2] - 1, +nm[3], +nm[4], +nm[5], +nm[6]);
+  }
+  try {
+    const st = await fs.stat(dirPath);
+    return st.mtimeMs || 0;
+  } catch {
+    return 0;
+  }
+}
+
+async function pruneEngineBackups(absCache, maxBackups = MAX_ENGINE_BACKUPS) {
+  const parent = path.dirname(absCache);
+  const prefix = `${path.basename(absCache)}-backup-`;
+  let entries;
+  try {
+    entries = await fs.readdir(parent, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const backups = [];
+  for (const ent of entries) {
+    if (!ent.isDirectory() || !ent.name.startsWith(prefix)) continue;
+    const fullPath = path.join(parent, ent.name);
+    const ts = await parseBackupTimestamp(fullPath, ent.name);
+    backups.push({ name: ent.name, path: fullPath, ts });
+  }
+  // Newest first
+  backups.sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name));
+  const removed = [];
+  for (let i = maxBackups; i < backups.length; i++) {
+    try {
+      await fs.rm(backups[i].path, { recursive: true, force: true });
+      removed.push(backups[i].path);
+    } catch { }
+  }
+  return removed;
+}
+
+async function listEngineBackups(cacheDir) {
+  const absCache = path.resolve(cacheDir);
+  const parent = path.dirname(absCache);
+  const prefix = `${path.basename(absCache)}-backup-`;
+  let entries;
+  try {
+    entries = await fs.readdir(parent, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const backups = [];
+  for (const ent of entries) {
+    if (!ent.isDirectory() || !ent.name.startsWith(prefix)) continue;
+    const fullPath = path.join(parent, ent.name);
+    let manifest;
+    try {
+      manifest = JSON.parse(await fs.readFile(path.join(fullPath, 'manifest.json'), 'utf8'));
+      await fs.access(path.join(fullPath, 'objects'));
+    } catch {
+      continue;
+    }
+    const version = extractEngineHv(manifest?.game) || ent.name.slice(prefix.length);
+    const ts = await parseBackupTimestamp(fullPath, ent.name);
+    backups.push({ name: ent.name, version, ts });
+  }
+  backups.sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name));
+  return backups;
+}
+
+async function rollbackEngine(cacheDir, backupName = null) {
+  const absCache = path.resolve(cacheDir);
+  const parent = path.dirname(absCache);
+  const prefix = `${path.basename(absCache)}-backup-`;
+  const backups = await listEngineBackups(absCache);
+  if (!backups.length) {
+    throw new Error('No engine backup found.');
+  }
+  const target = backupName
+    ? backups.find((b) => b.name === backupName)
+    : backups[0];
+  if (!target || !target.name.startsWith(prefix) || path.basename(target.name) !== target.name) {
+    throw new Error('Selected engine backup not found.');
+  }
+  const backupDir = path.join(parent, target.name);
+  const targetManifest = await validatePreparedClient(backupDir);
+
+  await fs.mkdir(absCache, { recursive: true });
+  const dstObjects = path.join(absCache, 'objects');
+  const dstManifest = path.join(absCache, 'manifest.json');
+  const srcObjects = path.join(backupDir, 'objects');
+  const srcManifest = path.join(backupDir, 'manifest.json');
+
+  // Read current active version so we can swap it into a backup folder (preserving ability to switch back)
+  let prevManifestRaw = null;
+  let prevGameKey = '';
+  try {
+    prevManifestRaw = await fs.readFile(dstManifest, 'utf8');
+    prevGameKey = JSON.parse(prevManifestRaw)?.game || '';
+  } catch { }
+  const prevObjectsTmp = path.join(absCache, `.objects-rollback-prev-${Date.now()}`);
+  let hadPrevObjects = false;
+  try {
+    await fs.rename(dstObjects, prevObjectsTmp);
+    hadPrevObjects = true;
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err;
+  }
+  try {
+    await fs.rename(srcObjects, dstObjects);
+    await fs.rename(srcManifest, dstManifest);
+  } catch (err) {
+    if (hadPrevObjects) {
+      await fs.rm(dstObjects, { recursive: true, force: true }).catch(() => { });
+      await fs.rename(prevObjectsTmp, dstObjects).catch(() => { });
+    }
+    throw err;
+  }
+  await fs.rm(backupDir, { recursive: true, force: true }).catch(() => { });
+
+  // Save previous active build as a backup (unless identical to the target version)
+  const prevHv = extractEngineHv(prevGameKey);
+  const targetHv = extractEngineHv(targetManifest?.game);
+  if (hadPrevObjects && prevManifestRaw && prevHv && prevHv !== targetHv) {
+    const prevTag = extractEngineBackupTag(prevGameKey);
+    const prevBackupDir = path.join(parent, `${path.basename(absCache)}-backup-${prevTag}`);
+    try {
+      const exists = await fs.access(prevBackupDir).then(() => true, () => false);
+      if (!exists) {
+        await fs.mkdir(prevBackupDir, { recursive: true });
+        await fs.writeFile(path.join(prevBackupDir, 'manifest.json'), prevManifestRaw, 'utf8');
+        await fs.rename(prevObjectsTmp, path.join(prevBackupDir, 'objects'));
+      } else {
+        await fs.rm(prevObjectsTmp, { recursive: true, force: true }).catch(() => { });
+      }
+    } catch {
+      await fs.rm(prevObjectsTmp, { recursive: true, force: true }).catch(() => { });
+    }
+  } else if (hadPrevObjects) {
+    await fs.rm(prevObjectsTmp, { recursive: true, force: true }).catch(() => { });
+  }
+
+  await pruneEngineBackups(absCache, MAX_ENGINE_BACKUPS);
+  return {
+    version: targetHv || target.version,
+    backups: await listEngineBackups(absCache),
+  };
 }
 
 async function validatePreparedClient(cacheDir) {
@@ -67,7 +244,7 @@ async function hasPreparedClient(cacheDir) {
  * Downloads and caches TETR.IO's web client into cacheDir using a hidden Electron BrowserWindow.
  * Optionally loads a replay file so all audio/skin/background assets needed by that replay are cached.
  */
-async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {} }) {
+async function prepareClient({ cacheDir, replayPath = null, onProgress = () => { } }) {
   const absCache = path.resolve(cacheDir);
   await fs.mkdir(path.dirname(absCache), { recursive: true });
   const staging = await fs.mkdtemp(path.join(path.dirname(absCache), '.prepare-tetrio-'));
@@ -162,7 +339,7 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
   try {
     onProgress({ stage: 'Connecting to https://tetr.io...', progress: 0.05, files: 0, bytes: 0 });
     win.webContents.on('dom-ready', () => {
-      win.webContents.executeJavaScript('window.__offlineMode = true;').catch(() => {});
+      win.webContents.executeJavaScript('window.__offlineMode = true;').catch(() => { });
     });
 
     await win.loadURL('https://tetr.io/');
@@ -241,7 +418,7 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
             type: res.headers.get('content-type') || 'application/octet-stream',
           };
         }
-      } catch {}
+      } catch { }
     }
     // Preserve previously cached unversioned static media/background tiles (/res/panelsoil/, /res/bgm/, /res/sfx/, /res/bg/snowbgs/)
     // Skip versioned ?hv=... entries so stale files from older TETR.IO builds are not carried forward.
@@ -256,29 +433,74 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
         try {
           await fs.copyFile(srcObj, dstObj);
           manifest.entries[k] = entry;
-        } catch {}
+        } catch { }
       }
-    } catch {}
+    } catch { }
     await fs.writeFile(path.join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
     await validatePreparedClient(staging);
 
-    // Atomically swap staging -> cacheDir
-    const backup = `${absCache}.backup-${Date.now()}`;
-    let hadOld = false;
+    // Atomically update only objects/ and manifest.json so runtime dirs (custom-media, replays, preview-clips) survive.
+    // Automatically back up the previous engine version when updating to a new build, keeping at most 2 old backups (3 total).
+    let absExists = false;
     try {
-      await fs.rename(absCache, backup);
-      hadOld = true;
+      await fs.access(absCache);
+      absExists = true;
     } catch (err) {
       if (err.code !== 'ENOENT') throw err;
     }
-    try {
+    if (!absExists) {
       await fs.rename(staging, absCache);
-    } catch (err) {
-      if (hadOld) await fs.rename(backup, absCache).catch(() => {});
-      throw err;
-    }
-    if (hadOld) {
-      await fs.rm(backup, { recursive: true, force: true }).catch(() => {});
+    } else {
+      let prevManifestRaw = null;
+      let prevGameKey = '';
+      try {
+        prevManifestRaw = await fs.readFile(path.join(absCache, 'manifest.json'), 'utf8');
+        prevGameKey = JSON.parse(prevManifestRaw)?.game || '';
+      } catch { }
+      const prevHv = extractEngineHv(prevGameKey);
+      const newHv = extractEngineHv(manifest.game);
+      const shouldBackupOld = Boolean(prevManifestRaw && prevGameKey && prevHv && prevHv !== newHv);
+
+      const dstObjects = path.join(absCache, 'objects');
+      const oldObjects = path.join(absCache, `.objects-backup-${Date.now()}`);
+      let hadOldObjects = false;
+      try {
+        await fs.rename(dstObjects, oldObjects);
+        hadOldObjects = true;
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+      try {
+        await fs.rename(objectsDir, dstObjects);
+        await fs.rename(path.join(staging, 'manifest.json'), path.join(absCache, 'manifest.json'));
+      } catch (err) {
+        if (hadOldObjects) {
+          await fs.rm(dstObjects, { recursive: true, force: true }).catch(() => { });
+          await fs.rename(oldObjects, dstObjects).catch(() => { });
+        }
+        throw err;
+      }
+      if (hadOldObjects) {
+        let movedToBackup = false;
+        if (shouldBackupOld) {
+          const backupTag = extractEngineBackupTag(prevGameKey);
+          const backupDir = path.join(path.dirname(absCache), `${path.basename(absCache)}-backup-${backupTag}`);
+          try {
+            const exists = await fs.access(backupDir).then(() => true, () => false);
+            if (!exists) {
+              await fs.mkdir(backupDir, { recursive: true });
+              await fs.writeFile(path.join(backupDir, 'manifest.json'), prevManifestRaw, 'utf8');
+              await fs.rename(oldObjects, path.join(backupDir, 'objects'));
+              movedToBackup = true;
+            }
+          } catch { }
+        }
+        if (!movedToBackup) {
+          await fs.rm(oldObjects, { recursive: true, force: true }).catch(() => { });
+        }
+      }
+      await fs.rm(staging, { recursive: true, force: true }).catch(() => { });
+      await pruneEngineBackups(absCache, MAX_ENGINE_BACKUPS);
     }
     await ensureFfmpeg(absCache, onProgress);
 
@@ -286,7 +508,7 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
     return manifest;
   } finally {
     if (!win.isDestroyed()) win.destroy();
-    await fs.rm(staging, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(staging, { recursive: true, force: true }).catch(() => { });
   }
 }
 
@@ -306,8 +528,13 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
   const bodyCache = new Map();
   async function getBody(entry) {
     if (!bodyCache.has(entry.hash)) {
-      const buf = await fs.readFile(path.join(cacheDir, 'objects', entry.hash));
-      bodyCache.set(entry.hash, buf);
+      try {
+        const buf = await fs.readFile(path.join(cacheDir, 'objects', entry.hash));
+        bodyCache.set(entry.hash, buf);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') return null;
+        throw err;
+      }
     }
     return bodyCache.get(entry.hash);
   }
@@ -321,7 +548,7 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
     manifestWriteChain = manifestWriteChain.then(async () => {
       await new Promise((r) => setTimeout(r, 150));
       manifestWriteScheduled = false;
-      await fs.writeFile(path.join(cacheDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8').catch(() => {});
+      await fs.writeFile(path.join(cacheDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8').catch(() => { });
     });
   }
 
@@ -365,7 +592,7 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
         const ext = path.extname(customBackground).toLowerCase();
         const type = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
         return new Response(body, { status: 200, headers: { 'content-type': type, 'access-control-allow-origin': '*' } });
-      } catch {}
+      } catch { }
     }
 
     // Custom .tpse / Tetrio+ asset overrides
@@ -439,8 +666,8 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
             const achList = Array.isArray(s.achievements) ? s.achievements : [];
             const featuredAchievements = Array.isArray(u.achievements)
               ? u.achievements
-                  .map((item) => (typeof item === 'number' ? achList.find((a) => a.k === item) : item))
-                  .filter(Boolean)
+                .map((item) => (typeof item === 'number' ? achList.find((a) => a.k === item) : item))
+                .filter(Boolean)
               : [];
             const payload = {
               success: true,
@@ -516,7 +743,7 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
                   return cachedEntry;
                 }
                 if (res.status !== 429 && res.status < 500) return null;
-              } catch {}
+              } catch { }
               if (attempt + 1 < maxAttempts) {
                 await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
               }
@@ -534,6 +761,9 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
     }
 
     let body = await getBody(entry);
+    if (!body) {
+      return new Response('', { status: 404 });
+    }
     if (url.pathname === '/js/tetrio.js') {
       const patched = patchTetrioClient(body.toString('utf8'), { appearance, graphicsPreset, videoOverrides });
       body = Buffer.from(patched, 'utf8');
@@ -551,6 +781,114 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
   return manifest;
 }
 
+let cachedSystemFfmpeg = undefined;
+
+function isRunnableFfmpeg(binPath) {
+  try {
+    execFileSync(binPath, ['-version'], {
+      timeout: 5000,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function getCommonFfmpegDirs() {
+  if (process.platform !== 'win32') return [];
+  const dirs = [
+    'C:\\ffmpeg\\bin',
+    'C:\\Program Files\\ffmpeg\\bin',
+    'C:\\Program Files (x86)\\ffmpeg\\bin',
+  ];
+  if (process.env.LOCALAPPDATA) {
+    dirs.push(path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WinGet', 'Links'));
+  }
+  dirs.push(path.join(process.env.ProgramData || 'C:\\ProgramData', 'chocolatey', 'bin'));
+  if (process.env.USERPROFILE) {
+    dirs.push(path.join(process.env.USERPROFILE, 'scoop', 'shims'));
+  }
+  return dirs;
+}
+
+function findSystemFfmpeg() {
+  if (cachedSystemFfmpeg && fsSync.existsSync(cachedSystemFfmpeg)) {
+    return cachedSystemFfmpeg;
+  }
+  if (cachedSystemFfmpeg === null) {
+    // Allow re-detection if the user installed FFmpeg since last check
+    cachedSystemFfmpeg = undefined;
+  }
+  const binName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  const searchDirs = [];
+  const pathEnv = process.env.PATH || process.env.Path || '';
+  for (const rawDir of pathEnv.split(path.delimiter)) {
+    const dir = rawDir.trim().replace(/^"+|"+$/g, '');
+    if (dir) searchDirs.push(dir);
+  }
+  searchDirs.push(...getCommonFfmpegDirs());
+
+  const seen = new Set();
+  for (const dir of searchDirs) {
+    const candidate = path.join(dir, binName);
+    const key = process.platform === 'win32' ? candidate.toLowerCase() : candidate;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    try {
+      if (fsSync.statSync(candidate).isFile() && isRunnableFfmpeg(candidate)) {
+        cachedSystemFfmpeg = candidate;
+        return candidate;
+      }
+    } catch { }
+  }
+  cachedSystemFfmpeg = null;
+  return null;
+}
+
+function findFfmpegPath(cacheDir = null) {
+  const binName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  if (process.resourcesPath) {
+    const bundled = path.join(process.resourcesPath, 'bin', binName);
+    if (fsSync.existsSync(bundled)) return bundled;
+  }
+  if (cacheDir) {
+    const userBin = path.join(path.dirname(path.resolve(cacheDir)), 'bin', binName);
+    if (fsSync.existsSync(userBin)) return userBin;
+  }
+  return findSystemFfmpeg();
+}
+
+function readZip64Extra(extraBuf, needUncomp, needComp, needLocalOff) {
+  let pos = 0;
+  let uncompSize = null;
+  let compSize = null;
+  let localHeaderOff = null;
+  while (pos + 4 <= extraBuf.length) {
+    const headerId = extraBuf.readUInt16LE(pos);
+    const dataSize = extraBuf.readUInt16LE(pos + 2);
+    if (headerId === 0x0001 && pos + 4 + dataSize <= extraBuf.length) {
+      let off = pos + 4;
+      const end = off + dataSize;
+      if (needUncomp && off + 8 <= end) {
+        uncompSize = Number(extraBuf.readBigUInt64LE(off));
+        off += 8;
+      }
+      if (needComp && off + 8 <= end) {
+        compSize = Number(extraBuf.readBigUInt64LE(off));
+        off += 8;
+      }
+      if (needLocalOff && off + 8 <= end) {
+        localHeaderOff = Number(extraBuf.readBigUInt64LE(off));
+      }
+      break;
+    }
+    pos += 4 + dataSize;
+  }
+  return { uncompSize, compSize, localHeaderOff };
+}
+
 function extractMemberFromZip(zipBuf, suffix) {
   let eocd = -1;
   for (let i = zipBuf.length - 22; i >= Math.max(0, zipBuf.length - 65557); i--) {
@@ -560,22 +898,48 @@ function extractMemberFromZip(zipBuf, suffix) {
     }
   }
   if (eocd === -1) throw new Error('Invalid FFmpeg zip archive');
-  const cdOffset = zipBuf.readUInt32LE(eocd + 16);
-  const totalEntries = zipBuf.readUInt16LE(eocd + 10);
+  let cdOffset = zipBuf.readUInt32LE(eocd + 16);
+  let totalEntries = zipBuf.readUInt16LE(eocd + 10);
+  if ((cdOffset === 0xffffffff || totalEntries === 0xffff) && eocd >= 20 && zipBuf.readUInt32LE(eocd - 20) === 0x07064b50) {
+    const zip64EocdOff = Number(zipBuf.readBigUInt64LE(eocd - 12));
+    if (zip64EocdOff + 56 <= zipBuf.length && zipBuf.readUInt32LE(zip64EocdOff) === 0x06064b50) {
+      totalEntries = Number(zipBuf.readBigUInt64LE(zip64EocdOff + 32));
+      cdOffset = Number(zipBuf.readBigUInt64LE(zip64EocdOff + 48));
+    }
+  }
   let pos = cdOffset;
   for (let i = 0; i < totalEntries; i++) {
-    if (zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
+    if (pos + 46 > zipBuf.length || zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
     const method = zipBuf.readUInt16LE(pos + 10);
-    const compSize = zipBuf.readUInt32LE(pos + 20);
+    let compSize = zipBuf.readUInt32LE(pos + 20);
+    const uncompSize = zipBuf.readUInt32LE(pos + 24);
     const nameLen = zipBuf.readUInt16LE(pos + 28);
     const extraLen = zipBuf.readUInt16LE(pos + 30);
     const commentLen = zipBuf.readUInt16LE(pos + 32);
-    const localHeaderOff = zipBuf.readUInt32LE(pos + 42);
+    let localHeaderOff = zipBuf.readUInt32LE(pos + 42);
+    if (pos + 46 + nameLen + extraLen > zipBuf.length) break;
     const name = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
     if (name.endsWith(suffix)) {
+      if (compSize === 0xffffffff || localHeaderOff === 0xffffffff || uncompSize === 0xffffffff) {
+        const extraBuf = zipBuf.subarray(pos + 46 + nameLen, pos + 46 + nameLen + extraLen);
+        const z64 = readZip64Extra(
+          extraBuf,
+          uncompSize === 0xffffffff,
+          compSize === 0xffffffff,
+          localHeaderOff === 0xffffffff,
+        );
+        if (z64.compSize !== null) compSize = z64.compSize;
+        if (z64.localHeaderOff !== null) localHeaderOff = z64.localHeaderOff;
+      }
+      if (localHeaderOff + 30 > zipBuf.length || zipBuf.readUInt32LE(localHeaderOff) !== 0x04034b50) {
+        throw new Error('Corrupt local file header in FFmpeg archive');
+      }
       const lNameLen = zipBuf.readUInt16LE(localHeaderOff + 26);
       const lExtraLen = zipBuf.readUInt16LE(localHeaderOff + 28);
       const dataStart = localHeaderOff + 30 + lNameLen + lExtraLen;
+      if (dataStart + compSize > zipBuf.length) {
+        throw new Error('Truncated FFmpeg archive entry');
+      }
       const compData = zipBuf.subarray(dataStart, dataStart + compSize);
       if (method === 0) return Buffer.from(compData);
       if (method === 8) return zlib.inflateRawSync(compData);
@@ -586,35 +950,138 @@ function extractMemberFromZip(zipBuf, suffix) {
   throw new Error(`Could not find ${suffix} in FFmpeg archive`);
 }
 
-async function ensureFfmpeg(cacheDir, onProgress = () => {}) {
-  if (process.platform !== 'win32') return null;
-  if (process.resourcesPath) {
-    const bundled = path.join(process.resourcesPath, 'bin', 'ffmpeg.exe');
-    if (fsSync.existsSync(bundled)) return bundled;
-  }
-  const userBin = path.join(path.dirname(path.resolve(cacheDir)), 'bin', 'ffmpeg.exe');
-  if (fsSync.existsSync(userBin)) return userBin;
+async function downloadToFile(url, destPath, { onProgress = () => { }, connectTimeoutMs = 20000, stallTimeoutMs = 30000 } = {}) {
+  const controller = new AbortController();
+  let timer = null;
+  let timedOutReason = null;
+  const resetTimer = (ms, reason) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timedOutReason = reason;
+      controller.abort();
+    }, ms);
+  };
 
+  let out = null;
+  try {
+    resetTimer(connectTimeoutMs, `Connection timed out after ${Math.round(connectTimeoutMs / 1000)}s`);
+    const res = await net.fetch(url, {
+      bypassCustomProtocolHandlers: true,
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+
+    const totalHeader = Number(res.headers.get('content-length') || 0);
+    const total = Number.isFinite(totalHeader) && totalHeader > 0 ? totalHeader : 0;
+    let received = 0;
+    let lastReport = 0;
+
+    const emit = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastReport < 150) return;
+      lastReport = now;
+      onProgress(received, total);
+    };
+
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      resetTimer(stallTimeoutMs, 'Download stalled');
+      const buf = Buffer.from(await res.arrayBuffer());
+      received = buf.length;
+      await fs.writeFile(destPath, buf);
+      emit(true);
+      return received;
+    }
+
+    out = fsSync.createWriteStream(destPath);
+    const streamError = new Promise((_, reject) => {
+      out.once('error', reject);
+    });
+    const reader = res.body.getReader();
+    emit(true);
+    while (true) {
+      resetTimer(stallTimeoutMs, `Download stalled for ${Math.round(stallTimeoutMs / 1000)}s`);
+      const { done, value } = await Promise.race([reader.read(), streamError]);
+      if (done) break;
+      const chunk = Buffer.from(value);
+      received += chunk.length;
+      if (!out.write(chunk)) {
+        await new Promise((resolve, reject) => {
+          out.once('drain', resolve);
+          out.once('error', reject);
+        });
+      }
+      emit(false);
+    }
+    await new Promise((resolve, reject) => {
+      out.once('finish', resolve);
+      out.once('error', reject);
+      out.end();
+    });
+    out = null;
+    emit(true);
+    return received;
+  } catch (err) {
+    if (timedOutReason) throw new Error(timedOutReason);
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (out) {
+      try { out.destroy(); } catch { }
+    }
+  }
+}
+
+async function ensureFfmpeg(cacheDir, onProgress = () => { }) {
+  if (process.platform !== 'win32') return null;
+  const existing = findFfmpegPath(cacheDir);
+  if (existing) return existing;
+
+  const userBin = path.join(path.dirname(path.resolve(cacheDir)), 'bin', 'ffmpeg.exe');
   await fs.mkdir(path.dirname(userBin), { recursive: true });
   onProgress({ stage: 'Downloading FFmpeg (first-time setup)...', progress: 0.92 });
   const urls = [
-    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
     'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip',
+    'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
   ];
+  const zipTmp = `${userBin}.zip.part`;
+  const exeTmp = `${userBin}.part`;
   let lastErr = null;
   for (const url of urls) {
     try {
-      const res = await net.fetch(url, { bypassCustomProtocolHandlers: true });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const zipBuf = Buffer.from(await res.arrayBuffer());
+      await downloadToFile(url, zipTmp, {
+        onProgress: (received, total) => {
+          const gotMb = (received / (1024 * 1024)).toFixed(1);
+          if (total > 0) {
+            const totalMb = (total / (1024 * 1024)).toFixed(1);
+            const ratio = Math.max(0, Math.min(1, received / total));
+            onProgress({
+              stage: `Downloading FFmpeg (${gotMb} / ${totalMb} MB)...`,
+              progress: 0.92 + ratio * 0.04,
+            });
+          } else {
+            const ratio = Math.min(0.95, received / (100 * 1024 * 1024));
+            onProgress({
+              stage: `Downloading FFmpeg (${gotMb} MB)...`,
+              progress: 0.92 + ratio * 0.038,
+            });
+          }
+        },
+      });
       onProgress({ stage: 'Extracting ffmpeg.exe...', progress: 0.96 });
+      const zipBuf = await fs.readFile(zipTmp);
       const exeBuf = extractMemberFromZip(zipBuf, '/bin/ffmpeg.exe');
-      const tmp = `${userBin}.part`;
-      await fs.writeFile(tmp, exeBuf);
-      await fs.rename(tmp, userBin);
+      await fs.writeFile(exeTmp, exeBuf);
+      await fs.rename(exeTmp, userBin);
+      if (!isRunnableFfmpeg(userBin)) {
+        await fs.rm(userBin, { force: true }).catch(() => { });
+        throw new Error('Downloaded ffmpeg.exe failed verification');
+      }
       return userBin;
     } catch (err) {
       lastErr = err;
+    } finally {
+      await fs.rm(zipTmp, { force: true }).catch(() => { });
+      await fs.rm(exeTmp, { force: true }).catch(() => { });
     }
   }
   throw new Error(`Failed to download ffmpeg.exe: ${lastErr?.message || 'unknown error'}`);
@@ -624,6 +1091,11 @@ module.exports = {
   hasPreparedClient,
   validatePreparedClient,
   prepareClient,
+  listEngineBackups,
+  rollbackEngine,
+  pruneEngineBackups,
+  findSystemFfmpeg,
+  findFfmpegPath,
   ensureFfmpeg,
   installOfflineClientProtocol,
 };

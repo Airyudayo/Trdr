@@ -443,6 +443,14 @@
                 </div>
                 <div id="customBgmPlaylist" class="bgm-playlist hidden"></div>
                 <div id="customBgmTotal" class="muted hidden" style="font-size: 12px; margin-top: 4px;"></div>
+                <div id="qpFloorBgmSection" class="qp-floor-bgm hidden">
+                  <div class="qp-floor-bgm-head">
+                    <span class="qp-floor-bgm-title">Per-Floor Music (Quick Play)</span>
+                    <button id="clearQpFloorBgmBtn" type="button" class="link-btn">Clear floors</button>
+                  </div>
+                  <div class="muted qp-floor-bgm-hint">Assign a track per floor. Empty floors fall back to the playlist above (or keep the previous floor's track).</div>
+                  <div id="qpFloorBgmList" class="qp-floor-bgm-list"></div>
+                </div>
               </div>
             </div>
           </section>
@@ -945,12 +953,18 @@
             <button id="setupBtn" class="btn btn-primary">Setup</button>
           </div>
           <label class="check" style="margin-top: 8px;">
-            <input id="autoUpdateEngineCheck" type="checkbox" checked />
+            <input id="autoUpdateEngineCheck" type="checkbox" />
             <span>Auto-update TETR.IO engine on startup</span>
           </label>
           <div class="input-row" style="margin-top: 8px;">
             <span id="engineUpdateStatus" class="muted" style="flex: 1; font-size: 12px;">Not checked yet</span>
             <button id="checkEngineUpdateBtn" type="button" class="btn btn-secondary btn-sm">Check Engine Update</button>
+          </div>
+          <div class="input-row" style="margin-top: 8px;">
+            <select id="engineBackupSelect" style="flex: 1; min-width: 0;" disabled>
+              <option value="">No backup available</option>
+            </select>
+            <button id="rollbackEngineBtn" type="button" class="btn btn-secondary btn-sm" disabled>Rollback Engine</button>
           </div>
         </div>
       </section>

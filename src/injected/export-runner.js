@@ -41,7 +41,7 @@ window.__runReplayExport = async function ({
   window.__trdrMuteWindow = null;
   window.__trdrPrecountdown = 0; // ms between the boards appearing and "3" (0 = Trdr's usual 400 ms)
   window.__enableReplayCountdown = isZenith ? false : Boolean(countdown);
-  const bridge = window.__rendererBridge;
+  const bridge = window[Symbol.for('trdr.ipc.bridge')];
   // Engine preview: the page stays loaded between clips, so later clips skip the setup
   const reuse = Boolean(clip?.persistent && window.__clipCtx);
   window.__trdrAutoNextInto = null;
@@ -308,10 +308,10 @@ window.__runReplayExport = async function ({
 
   // Background Music (Customize > Audio): default (TETR.IO's replay music), calm / battle (one of
   // TETR.IO's own songs, played by TETR.IO with its loop points and loudness) or custom (a file, mixed in
-  // at the end). Quick Play (Zenith) always keeps its own music.
+  // at the end). Quick Play (Zenith) supports default tower music or custom (playlist / per-floor).
   const bgmMode = (() => {
-    if (isZenith) return 'default';
     const m = String(native.settings?.video?.bgmmode || '').toLowerCase();
+    if (isZenith) return m === 'custom' ? 'custom' : 'default';
     if (['default', 'calm', 'battle', 'blitz', 'custom'].includes(m)) return m;
     return String(native.settings?.video?.custombgm || '').trim() ? 'custom' : 'default'; // older settings
   })();
@@ -527,6 +527,7 @@ window.__runReplayExport = async function ({
       const imgData = ctx.getImageData(0, 0, width, height);
       pendingRawFrames.push(bridge.sendRawFrame(new Uint8Array(imgData.data.buffer)));
     }
+    recordQpFloorFrame();
     encodedCount++;
   };
 
@@ -688,18 +689,124 @@ window.__runReplayExport = async function ({
   const npJpEl = document.getElementById('now_playing_jp');
   let npState = { track: null, trackIdx: -1, text: '', jpText: '', active: false, showStartSec: -1, fadeStartSec: -1, customShown: false };
   let customBgmTracks = null;
+  let qpFloorBgmTracks = null; // { [floorNum]: { floor, path, title, artist, buffer, duration } }
+  let qpHasCustomBgm = false;
+  let qpFloorSegments = []; // [{ floor, startFrame, endFrame }]
+  let qpActiveFloor = 1;
+  let qpPendingFloor = 1;
+  let qpPendingFloorFrames = 0;
+  let qpLastFloorTrack = null;
+  let qpPlaylistStartFrame = null;
+
+  const ZENITH_FLOOR_THRESHOLDS = [0, 50, 150, 300, 450, 650, 850, 1100, 1350, 1650];
+  const getCurrentZenithFloor = () => {
+    try {
+      const g = window.__zenithPres?.primary;
+      const st = g?.getZenithSpeedrunState?.();
+      const f = Number(st?.floor);
+      if (Number.isFinite(f) && f >= 1 && f <= 10) return Math.round(f);
+      const alt = Number(g?.getZenithAltitude?.() ?? 0);
+      let floor = 1;
+      for (let i = 0; i < ZENITH_FLOOR_THRESHOLDS.length; i++) {
+        if (alt >= ZENITH_FLOOR_THRESHOLDS[i]) floor = i + 1;
+      }
+      return floor;
+    } catch {
+      return 1;
+    }
+  };
+
+  const resolveQpFloorSelection = (floor, fallbackFloorTrack = null) => {
+    const fTrack = qpFloorBgmTracks?.[floor];
+    if (fTrack) return { kind: 'floor', key: `f:${floor}`, track: fTrack };
+    if (Array.isArray(customBgmTracks) && customBgmTracks.length > 0) {
+      return { kind: 'playlist', key: 'playlist', tracks: customBgmTracks };
+    }
+    if (fallbackFloorTrack) {
+      return { kind: 'floor', key: `f:${fallbackFloorTrack.floor}`, track: fallbackFloorTrack };
+    }
+    return null;
+  };
+
+  const recordQpFloorFrame = () => {
+    if (!isZenith || bgmMode !== 'custom' || !qpHasCustomBgm) return;
+    if (customBgmStartFrame === null || customBgmEndFrame !== null) return;
+    const rawFloor = getCurrentZenithFloor();
+    if (qpFloorSegments.length === 0) {
+      qpActiveFloor = rawFloor;
+      qpPendingFloor = rawFloor;
+      qpPendingFloorFrames = 0;
+      const sel0 = resolveQpFloorSelection(qpActiveFloor, null);
+      if (sel0?.kind === 'floor') qpLastFloorTrack = sel0.track;
+      else if (sel0?.kind === 'playlist') qpPlaylistStartFrame = encodedCount;
+      qpFloorSegments.push({ floor: qpActiveFloor, startFrame: encodedCount, endFrame: encodedCount + 1 });
+      return;
+    }
+    if (rawFloor !== qpActiveFloor) {
+      if (rawFloor === qpPendingFloor) {
+        qpPendingFloorFrames++;
+      } else {
+        qpPendingFloor = rawFloor;
+        qpPendingFloorFrames = 1;
+      }
+      const debounceFrames = Math.max(1, Math.round(0.25 * fps));
+      if (qpPendingFloorFrames >= debounceFrames) {
+        qpActiveFloor = rawFloor;
+        qpPendingFloorFrames = 0;
+        const prev = qpFloorSegments[qpFloorSegments.length - 1];
+        const sel = resolveQpFloorSelection(qpActiveFloor, qpLastFloorTrack);
+        if (sel?.kind === 'floor') qpLastFloorTrack = sel.track;
+        else if (sel?.kind === 'playlist' && qpPlaylistStartFrame === null) qpPlaylistStartFrame = encodedCount;
+        if (prev.floor !== qpActiveFloor) {
+          qpFloorSegments.push({ floor: qpActiveFloor, startFrame: encodedCount, endFrame: encodedCount + 1 });
+          return;
+        }
+      }
+    } else {
+      qpPendingFloor = rawFloor;
+      qpPendingFloorFrames = 0;
+    }
+    qpFloorSegments[qpFloorSegments.length - 1].endFrame = encodedCount + 1;
+  };
+
+  const formatCustomTrackLine = (tr) => {
+    const fallbackName = (String(tr.path || '').split(/[\\/]/).pop() || String(tr.path || '')).replace(/\.[^.]+$/, '');
+    const titleText = (tr.title || fallbackName).trim();
+    return (tr.artist ? `${tr.artist} - ${titleText}` : titleText).toUpperCase();
+  };
+
   const drawNowPlayingToast = () => {
     if (!showNowPlaying) return;
     if (!(Number(bgmVolume) > 0)) return;
     if (document.body?.dataset?.graphics === 'minimal') return;
     const nowSec = window.__timeline.seconds;
     const customBgmPath = String(native.settings?.video?.custombgm || '').trim();
-    const usingCustomBgm = bgmMode === 'custom' && !isZenith && Boolean(customBgmPath) && customBgmStartFrame !== null && customBgmEndFrame === null;
+    const qpSel = isZenith && bgmMode === 'custom' && qpHasCustomBgm && customBgmStartFrame !== null && customBgmEndFrame === null
+      ? resolveQpFloorSelection(qpActiveFloor, qpLastFloorTrack)
+      : null;
+    const usingCustomBgm = isZenith
+      ? Boolean(qpSel)
+      : (bgmMode === 'custom' && Boolean(customBgmPath) && customBgmStartFrame !== null && customBgmEndFrame === null);
 
     if (usingCustomBgm) {
-      if (Array.isArray(customBgmTracks) && customBgmTracks.length > 0) {
+      if (isZenith && qpSel?.kind === 'floor') {
+        const key = `__custom_floor__:${qpSel.track.floor}`;
+        if (npState.track !== key) {
+          npState = {
+            track: key,
+            trackIdx: qpSel.track.floor,
+            text: formatCustomTrackLine(qpSel.track),
+            jpText: '',
+            active: true,
+            showStartSec: nowSec,
+            fadeStartSec: nowSec + 5,
+            customShown: true,
+          };
+        }
+      } else if (Array.isArray(customBgmTracks) && customBgmTracks.length > 0) {
         const totalCycleSec = customBgmTracks.reduce((s, tr) => s + tr.duration, 0);
-        const elapsed = Math.max(0, (encodedCount - customBgmStartFrame) / fps);
+        const startF = isZenith && qpPlaylistStartFrame !== null ? qpPlaylistStartFrame : customBgmStartFrame;
+        const elapsed = Math.max(0, (encodedCount - startF) / fps);
         const pos = totalCycleSec > 0 ? (elapsed % totalCycleSec) : 0;
         let acc = 0;
         let activeIdx = 0;
@@ -710,12 +817,18 @@ window.__runReplayExport = async function ({
           }
           acc += customBgmTracks[k].duration;
         }
-        if (activeIdx !== npState.trackIdx) {
-          const tr = customBgmTracks[activeIdx];
-          const fallbackName = (tr.path.split(/[\\/]/).pop() || tr.path).replace(/\.[^.]+$/, '');
-          const titleText = (tr.title || fallbackName).trim();
-          const line = tr.artist ? `${tr.artist} - ${titleText}` : titleText;
-          npState = { track: `__custom__:${activeIdx}`, trackIdx: activeIdx, text: line.toUpperCase(), jpText: '', active: true, showStartSec: nowSec, fadeStartSec: nowSec + 5, customShown: true };
+        const key = `__custom__:${activeIdx}`;
+        if (npState.track !== key) {
+          npState = {
+            track: key,
+            trackIdx: activeIdx,
+            text: formatCustomTrackLine(customBgmTracks[activeIdx]),
+            jpText: '',
+            active: true,
+            showStartSec: nowSec,
+            fadeStartSec: nowSec + 5,
+            customShown: true,
+          };
         }
       } else if (!npState.customShown) {
         const customTitle = String(native.settings?.video?.custombgmtitle || '').trim();
@@ -1206,23 +1319,34 @@ window.__runReplayExport = async function ({
   // loops back to the first track, while winner & result screens keep their own music
   const CUSTOM_BGM_GAIN = 0.75;
   const loadCustomBgmList = async (sr) => {
-    if (bgmMode !== 'custom' || isZenith || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
+    if (bgmMode !== 'custom' || !(bgmVolume > 0) || typeof bridge.readFile !== 'function') return null;
     const rawList = Array.isArray(native.settings?.video?.custombgmlist) && native.settings.video.custombgmlist.length > 0
       ? native.settings.video.custombgmlist
       : (String(native.settings?.video?.custombgm || '').trim()
         ? [{ path: String(native.settings?.video?.custombgm).trim(), title: String(native.settings?.video?.custombgmtitle || '').trim(), artist: '' }]
         : []);
-    if (!rawList.length) return null;
-    const key = JSON.stringify([sr, rawList]);
+    const rawFloors = isZenith && native.settings?.video?.qpbgmfloors && typeof native.settings.video.qpbgmfloors === 'object'
+      ? native.settings.video.qpbgmfloors
+      : {};
+    const hasFloorEntries = Object.keys(rawFloors).some((k) => String(rawFloors[k]?.path || '').trim());
+    if (!rawList.length && !hasFloorEntries) return null;
+    const key = JSON.stringify([sr, rawList, rawFloors]);
     const cached = window.__trdrCustomBgmList;
-    if (cached && cached.key === key) return cached.tracks;
+    if (cached && cached.key === key) {
+      qpFloorBgmTracks = cached.floorTracks || null;
+      qpHasCustomBgm = Boolean(cached.tracks.length || (cached.floorTracks && Object.keys(cached.floorTracks).length));
+      return cached.tracks.length ? cached.tracks : (qpHasCustomBgm ? [] : null);
+    }
     const tracks = [];
+    const decodePath = async (p) => {
+      const bytes = await bridge.readFile(p);
+      return await new OfflineAudioContext(2, 1, sr).decodeAudioData(bytes);
+    };
     for (const item of rawList) {
       const p = String(item?.path || '').trim();
       if (!p) continue;
       try {
-        const bytes = await bridge.readFile(p);
-        const buffer = await new OfflineAudioContext(2, 1, sr).decodeAudioData(bytes);
+        const buffer = await decodePath(p);
         if (buffer.length > 0) {
           tracks.push({
             path: p,
@@ -1236,11 +1360,39 @@ window.__runReplayExport = async function ({
         console.warn('[trdr] custom BGM track could not be loaded:', p, e);
       }
     }
-    if (!tracks.length) {
+    const floorTracks = {};
+    if (isZenith) {
+      for (let f = 1; f <= 10; f++) {
+        const item = rawFloors[String(f)] || rawFloors[f];
+        const p = String(item?.path || '').trim();
+        if (!p) continue;
+        try {
+          const buffer = await decodePath(p);
+          if (buffer.length > 0) {
+            floorTracks[f] = {
+              floor: f,
+              path: p,
+              title: String(item?.title || '').trim(),
+              artist: String(item?.artist || '').trim(),
+              buffer,
+              duration: buffer.length / buffer.sampleRate,
+            };
+          }
+        } catch (e) {
+          console.warn(`[trdr] custom QP floor ${f} BGM could not be loaded:`, p, e);
+        }
+      }
+    }
+    const floorCount = Object.keys(floorTracks).length;
+    if (!tracks.length && !floorCount) {
       bridge.sendProgress({ stage: 'Custom BGM could not be read, using TETR.IO music', progress: 0.9 });
+      qpFloorBgmTracks = null;
+      qpHasCustomBgm = false;
       return null;
     }
-    window.__trdrCustomBgmList = { key, tracks };
+    qpFloorBgmTracks = floorCount ? floorTracks : null;
+    qpHasCustomBgm = true;
+    window.__trdrCustomBgmList = { key, tracks, floorTracks: qpFloorBgmTracks };
     return tracks;
   };
   try {
@@ -1625,6 +1777,8 @@ window.__runReplayExport = async function ({
         // normal / reversed / expert), which TETR.IO starts when the run is over
         if (isLastChosen && !clip && !isZenith && (shouldShowWinnerScreen || shouldShowResultScreen)) {
           try { (origBgmFadeOut || native.audio?.BgmFadeOut)?.call(native.audio, 0.5); } catch { }
+          customBgmEndFrame = encodedCount + Math.round(0.5 * fps);
+        } else if (isZenith && bgmMode === 'custom' && qpHasCustomBgm && !clip && customBgmEndFrame === null) {
           customBgmEndFrame = encodedCount + Math.round(0.5 * fps);
         }
       }
@@ -3732,6 +3886,117 @@ window.__runReplayExport = async function ({
       }
     }
   };
+  // Mixes Quick Play per-floor custom music (with fallback to main playlist or prior floor track)
+  const mixQpFloorBgm = (left, right, total, sr, replace, frameOffset = 0, endSampleLimit = total) => {
+    if (!isZenith || bgmMode !== 'custom' || !qpHasCustomBgm || !qpFloorSegments.length) return false;
+    const gain = bgmVolume * CUSTOM_BGM_GAIN;
+    const end = Math.min(total, endSampleLimit);
+    const fadeInLen = Math.round(0.15 * sr);
+    const fadeOutLen = Math.round(0.45 * sr);
+    const endFadeLen = Math.round(0.5 * sr);
+
+    // Resolve each raw floor segment into { startSample, endSample, key, kind, track } and merge identical adjacent keys
+    const merged = [];
+    let lastFloorTrack = null;
+    for (const seg of qpFloorSegments) {
+      const s0 = Math.max(0, Math.round(((seg.startFrame - frameOffset) / fps) * sr));
+      const s1 = Math.min(end, Math.round(((seg.endFrame - frameOffset) / fps) * sr));
+      if (s1 <= s0) continue;
+      const sel = resolveQpFloorSelection(seg.floor, lastFloorTrack);
+      if (sel?.kind === 'floor') lastFloorTrack = sel.track;
+      const key = sel ? sel.key : '__native__';
+      const prev = merged[merged.length - 1];
+      if (prev && prev.key === key) {
+        prev.endSample = s1;
+      } else {
+        merged.push({ startSample: s0, endSample: s1, key, sel });
+      }
+    }
+    if (!merged.some((m) => m.sel)) return false;
+
+    const playlistData = Array.isArray(customBgmTracks) && customBgmTracks.length > 0
+      ? customBgmTracks.map((tr) => ({
+        c0: tr.buffer.getChannelData(0),
+        c1: tr.buffer.numberOfChannels > 1 ? tr.buffer.getChannelData(1) : tr.buffer.getChannelData(0),
+        len: tr.buffer.length,
+        songFadeLen: Math.min(Math.round(1.5 * sr), Math.floor(tr.buffer.length * 0.25)),
+      }))
+      : null;
+    let plTrackIdx = 0;
+    let plTrackPos = 0;
+
+    // Zero native BGM before the first custom segment only when replacing
+    const firstCustomStart = merged.find((m) => m.sel)?.startSample ?? end;
+    if (replace) {
+      for (let j = 0; j < Math.min(end, firstCustomStart); j++) {
+        // Keep native BGM untouched before first custom track starts
+      }
+    }
+
+    for (let mIdx = 0; mIdx < merged.length; mIdx++) {
+      const seg = merged[mIdx];
+      if (!seg.sel) continue;
+      const segLen = seg.endSample - seg.startSample;
+      const hasPrevCustom = mIdx > 0 && Boolean(merged[mIdx - 1].sel);
+      const hasNextCustom = mIdx + 1 < merged.length && Boolean(merged[mIdx + 1].sel);
+      const isFinalEnd = seg.endSample >= end && end < total;
+      const segFadeIn = hasPrevCustom ? Math.min(fadeInLen, Math.floor(segLen * 0.25)) : 0;
+      const segFadeOut = isFinalEnd
+        ? Math.min(endFadeLen, Math.floor(segLen * 0.5))
+        : (hasNextCustom ? Math.min(fadeOutLen, Math.floor(segLen * 0.25)) : 0);
+
+      if (seg.sel.kind === 'floor') {
+        const tr = seg.sel.track;
+        const c0 = tr.buffer.getChannelData(0);
+        const c1 = tr.buffer.numberOfChannels > 1 ? tr.buffer.getChannelData(1) : c0;
+        const len = tr.buffer.length;
+        const songFadeLen = Math.min(Math.round(1.5 * sr), Math.floor(len * 0.25));
+        let pos = 0;
+        for (let j = seg.startSample; j < seg.endSample; j++) {
+          let g = gain;
+          const off = j - seg.startSample;
+          if (segFadeIn > 0 && off < segFadeIn) g *= off / segFadeIn;
+          if (segFadeOut > 0 && j >= seg.endSample - segFadeOut) g *= Math.max(0, (seg.endSample - j) / segFadeOut);
+          if (songFadeLen > 0 && pos >= len - songFadeLen) g *= Math.max(0, (len - pos) / songFadeLen);
+          const l = c0[pos] * g;
+          const r = c1[pos] * g;
+          if (replace) {
+            left[j] = l;
+            right[j] = r;
+          } else {
+            left[j] = Math.max(-1, Math.min(1, left[j] + l));
+            right[j] = Math.max(-1, Math.min(1, right[j] + r));
+          }
+          if (++pos >= len) pos = 0;
+        }
+      } else if (seg.sel.kind === 'playlist' && playlistData) {
+        for (let j = seg.startSample; j < seg.endSample; j++) {
+          const cur = playlistData[plTrackIdx];
+          let g = gain;
+          const off = j - seg.startSample;
+          if (segFadeIn > 0 && off < segFadeIn) g *= off / segFadeIn;
+          if (segFadeOut > 0 && j >= seg.endSample - segFadeOut) g *= Math.max(0, (seg.endSample - j) / segFadeOut);
+          if (cur.songFadeLen > 0 && plTrackPos >= cur.len - cur.songFadeLen) {
+            g *= Math.max(0, (cur.len - plTrackPos) / cur.songFadeLen);
+          }
+          const l = cur.c0[plTrackPos] * g;
+          const r = cur.c1[plTrackPos] * g;
+          if (replace) {
+            left[j] = l;
+            right[j] = r;
+          } else {
+            left[j] = Math.max(-1, Math.min(1, left[j] + l));
+            right[j] = Math.max(-1, Math.min(1, right[j] + r));
+          }
+          if (++plTrackPos >= cur.len) {
+            plTrackIdx = (plTrackIdx + 1) % playlistData.length;
+            plTrackPos = 0;
+          }
+        }
+      }
+    }
+    return true;
+  };
   const totalTimelineSec = Math.max(0.1, window.__timeline.seconds + 0.1);
   const audioCtx = window.__offlinePrimaryAudioCtx || native.audio?._context;
   let sampleRate = 48000;
@@ -3740,10 +4005,15 @@ window.__runReplayExport = async function ({
     // Clip: only mix the clip's own few seconds
     const rr = roundRanges[0];
     const durSec = (rr.endFrame - rr.startFrame) / fps;
-    const customBgm = customBgmTracks || (await loadCustomBgmList(audioCtx.sampleRate || 48000));
-    const mix = await audioCtx.__renderOfflineMixWindow(rr.audioStartSec, durSec, { bgmVolume: customBgm ? 0 : bgmVolume, sfxVolume });
+    const customBgm = customBgmTracks !== null ? customBgmTracks : (await loadCustomBgmList(audioCtx.sampleRate || 48000));
+    const useCustomClip = isZenith ? (bgmMode === 'custom' && qpHasCustomBgm && qpFloorSegments.length > 0) : Boolean(customBgm && customBgm.length);
+    const mix = await audioCtx.__renderOfflineMixWindow(rr.audioStartSec, durSec, { bgmVolume: useCustomClip ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;
-    if (customBgm) mixCustomBgm(mix.left, mix.right, mix.totalSamples, customBgm, rr.audioStartSec, mix.totalSamples, sampleRate, false);
+    if (isZenith && useCustomClip) {
+      mixQpFloorBgm(mix.left, mix.right, mix.totalSamples, sampleRate, false, rr.startFrame, mix.totalSamples);
+    } else if (customBgm && customBgm.length) {
+      mixCustomBgm(mix.left, mix.right, mix.totalSamples, customBgm, rr.audioStartSec, mix.totalSamples, sampleRate, false);
+    }
     const chunkSize = 262144;
     for (let offset = 0; offset < mix.totalSamples; offset += chunkSize) {
       const len = Math.min(chunkSize, mix.totalSamples - offset);
@@ -3756,8 +4026,9 @@ window.__runReplayExport = async function ({
     }
   } else if (audioCtx && typeof audioCtx.__renderOfflineMix === 'function') {
     // Mix the music on the video clock so it doesn't jump between rounds
-    const customBgm = customBgmTracks || (await loadCustomBgmList(audioCtx.sampleRate || 48000));
-    const splitBgm = roundRanges.length > 1 || Boolean(customBgm);
+    const customBgm = customBgmTracks !== null ? customBgmTracks : (await loadCustomBgmList(audioCtx.sampleRate || 48000));
+    const useCustom = isZenith ? (bgmMode === 'custom' && qpHasCustomBgm && qpFloorSegments.length > 0) : Boolean(customBgm && customBgm.length);
+    const splitBgm = roundRanges.length > 1 || useCustom;
     const mix = await audioCtx.__renderOfflineMix(totalTimelineSec, { bgmVolume: splitBgm ? 0 : bgmVolume, sfxVolume });
     sampleRate = mix.sampleRate;
     let bgmMix = null;
@@ -3780,10 +4051,14 @@ window.__runReplayExport = async function ({
       };
       const videoSec = segs[segs.length - 1].v1 + 0.1;
       bgmMix = await audioCtx.__renderOfflineMix(videoSec, { bgmVolume, sfxVolume: 0, mapBgmTime: toVideoTime });
-      if (customBgm) {
+      if (useCustom) {
         const endSample = customBgmEndFrame !== null ? Math.round((customBgmEndFrame / fps) * bgmMix.sampleRate) : bgmMix.totalSamples;
         const beginSample = customBgmStartFrame !== null ? Math.round((customBgmStartFrame / fps) * bgmMix.sampleRate) : 0;
-        mixCustomBgm(bgmMix.left, bgmMix.right, bgmMix.totalSamples, customBgm, 0, endSample, bgmMix.sampleRate, true, beginSample);
+        if (isZenith) {
+          mixQpFloorBgm(bgmMix.left, bgmMix.right, bgmMix.totalSamples, bgmMix.sampleRate, true, 0, endSample);
+        } else {
+          mixCustomBgm(bgmMix.left, bgmMix.right, bgmMix.totalSamples, customBgm, 0, endSample, bgmMix.sampleRate, true, beginSample);
+        }
       }
     }
 

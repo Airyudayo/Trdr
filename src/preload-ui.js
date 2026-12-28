@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('api', {
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   checkUpdate: () => ipcRenderer.invoke('app:check-update'),
   checkEngineUpdate: () => ipcRenderer.invoke('app:check-engine-update'),
+  listEngineBackups: () => ipcRenderer.invoke('app:list-engine-backups'),
+  rollbackEngine: (name) => ipcRenderer.invoke('app:rollback-engine', name),
   getAudioDuration: (source) => ipcRenderer.invoke('app:get-audio-duration', source),
   clearMusicCache: () => ipcRenderer.invoke('app:clear-music-cache'),
   setClearMusicOnExit: (enabled) => ipcRenderer.invoke('app:set-clear-music-on-exit', enabled),

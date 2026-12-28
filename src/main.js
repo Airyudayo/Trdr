@@ -4,7 +4,7 @@ const fsp = require('node:fs/promises');
 const { pathToFileURL } = require('node:url');
 const { execFile } = require('node:child_process');
 const { app, BrowserWindow, ipcMain, dialog, shell, net } = require('electron');
-const { hasPreparedClient, prepareClient } = require('./client-cache');
+const { hasPreparedClient, prepareClient, listEngineBackups, rollbackEngine, findSystemFfmpeg } = require('./client-cache');
 const { readReplay } = require('./replay');
 const { renderReplay, createClipServer } = require('./renderer-engine');
 const pkg = require('../package.json');
@@ -379,6 +379,10 @@ function findBinCandidates(cacheDir, baseName) {
     const bundled = path.join(process.resourcesPath || '', 'bin', exe);
     if (bundled && fs.existsSync(bundled)) out.push(bundled);
   }
+  if (baseName === 'ffmpeg') {
+    const sys = findSystemFfmpeg();
+    if (sys && !out.includes(sys)) out.push(sys);
+  }
   out.push(exe);
   return out;
 }
@@ -485,7 +489,7 @@ function formatMs(ms) {
 async function fetchModeRecent(userId, mode, targetUser) {
   try {
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(userId)}/records/${encodeURIComponent(mode)}/recent`, {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.6'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.7'}` },
       signal: AbortSignal.timeout(12000),
     });
     if (!res.ok) return [];
@@ -576,13 +580,28 @@ app.whenReady().then(async () => {
     cacheDir,
   }));
 
+  let teardownClipSession = null;
+  let currentRenderAbortRef = null;
+
   ipcMain.handle('app:setup-client', async (_ev, replayPath) => {
+    // Close any active preview session before replacing the engine cache on disk
+    if (teardownClipSession) await teardownClipSession();
     await prepareClient({
       cacheDir,
       replayPath: replayPath || null,
       onProgress: sendProgress,
     });
     return { ready: true, cacheDir };
+  });
+
+  ipcMain.handle('app:list-engine-backups', async () => listEngineBackups(cacheDir));
+
+  ipcMain.handle('app:rollback-engine', async (_ev, backupName) => {
+    if (currentRenderAbortRef?.()) {
+      throw new Error('Cannot rollback while a render is in progress.');
+    }
+    if (teardownClipSession) await teardownClipSession();
+    return rollbackEngine(cacheDir, backupName || null);
   });
 
   ipcMain.handle('dialog:pick-replay', async () => {
@@ -696,7 +715,7 @@ app.whenReady().then(async () => {
     if (uname.length < 2 || uname.length > 32 || !/^[a-z0-9_-]+$/.test(uname)) {
       throw new Error('Invalid username.');
     }
-    const headers = { 'User-Agent': `Trdr/${pkg.version || '0.8.6'}` };
+    const headers = { 'User-Agent': `Trdr/${pkg.version || '0.8.7'}` };
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(uname)}`, {
       headers,
       signal: AbortSignal.timeout(12000),
@@ -741,7 +760,7 @@ app.whenReady().then(async () => {
     const uid = String(userId || '').trim();
     if (!uid) throw new Error('Missing user ID.');
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(uid)}`, {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.6'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.7'}` },
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error('Failed to fetch user.');
@@ -796,6 +815,7 @@ app.whenReady().then(async () => {
   });
 
   let currentRenderAbort = null;
+  currentRenderAbortRef = () => Boolean(currentRenderAbort);
   let nextClipId = 1;
   const clipWaiters = new Map();
   const clipServer = createClipServer({
@@ -819,6 +839,12 @@ app.whenReady().then(async () => {
       }
     },
   });
+
+  teardownClipSession = async () => {
+    for (const [, w] of clipWaiters) w.resolve(null);
+    clipWaiters.clear();
+    await clipServer.close().catch(() => {});
+  };
 
   ipcMain.handle('app:render-clip', async (_ev, options) => {
     if (currentRenderAbort) return { superseded: true };
@@ -875,20 +901,39 @@ app.whenReady().then(async () => {
       }
       return 0;
     };
-    const res = await net.fetch('https://api.github.com/repos/Airyudayo/Trdr/releases/latest', {
-      headers: { 'User-Agent': `Trdr/${current}`, Accept: 'application/vnd.github+json' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const tag = String(data?.tag_name || '');
+    let tag = '';
+    let releaseUrl = 'https://github.com/Airyudayo/Trdr/releases';
+    let releaseName = '';
+    try {
+      const res = await net.fetch('https://api.github.com/repos/Airyudayo/Trdr/releases/latest', {
+        headers: { 'User-Agent': `Trdr/${current}`, Accept: 'application/vnd.github+json' },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      tag = String(data?.tag_name || '');
+      releaseUrl = data?.html_url || releaseUrl;
+      releaseName = data?.name || tag;
+    } catch {
+      // Fallback to the public redirect URL (avoids GitHub REST API 403 rate limits)
+      const redir = await net.fetch('https://github.com/Airyudayo/Trdr/releases/latest', {
+        headers: { 'User-Agent': `Trdr/${current}` },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(10000),
+      });
+      const m = String(redir?.url || '').match(/\/releases\/tag\/([^/?#]+)/);
+      if (!m) throw new Error('Could not check latest release on GitHub.');
+      tag = decodeURIComponent(m[1]);
+      releaseUrl = redir.url;
+      releaseName = tag;
+    }
     const latest = tag.replace(/^[vV]/, '');
     return {
       currentVersion: current,
       latestVersion: latest,
       hasUpdate: Boolean(latest) && cmpVer(parseVer(latest), parseVer(current)) > 0,
-      releaseUrl: data?.html_url || 'https://github.com/Airyudayo/Trdr/releases',
-      releaseName: data?.name || tag,
+      releaseUrl,
+      releaseName,
     };
   });
 
@@ -896,7 +941,7 @@ app.whenReady().then(async () => {
     const ready = await hasPreparedClient(cacheDir);
     const current = await getCachedEngineVersion(cacheDir);
     const res = await net.fetch('https://tetr.io/', {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.6'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.7'}` },
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error(`Failed to reach tetr.io (HTTP ${res.status})`);

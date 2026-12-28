@@ -15,6 +15,8 @@ const checkUpdateBtn = document.getElementById('checkUpdateBtn');
 const updateCheckStatus = document.getElementById('updateCheckStatus');
 const autoUpdateEngineCheck = document.getElementById('autoUpdateEngineCheck');
 const checkEngineUpdateBtn = document.getElementById('checkEngineUpdateBtn');
+const engineBackupSelect = document.getElementById('engineBackupSelect');
+const rollbackEngineBtn = document.getElementById('rollbackEngineBtn');
 const engineUpdateStatus = document.getElementById('engineUpdateStatus');
 const clearMusicOnExitCheck = document.getElementById('clearMusicOnExitCheck');
 const clearMusicCacheBtn = document.getElementById('clearMusicCacheBtn');
@@ -83,7 +85,12 @@ function applyAutoUpdateEngine(enabled) {
   if (autoUpdateEngineCheck) autoUpdateEngineCheck.checked = on;
   localStorage.setItem('autoUpdateEngine', on ? '1' : '0');
 }
-applyAutoUpdateEngine(localStorage.getItem('autoUpdateEngine') !== '0');
+// Migrate default to OFF once so existing installs don't silently overwrite a working cached engine
+if (!localStorage.getItem('autoUpdateEngineDefaultOff')) {
+  localStorage.setItem('autoUpdateEngine', '0');
+  localStorage.setItem('autoUpdateEngineDefaultOff', '1');
+}
+applyAutoUpdateEngine(localStorage.getItem('autoUpdateEngine') === '1');
 autoUpdateEngineCheck?.addEventListener('change', () => applyAutoUpdateEngine(autoUpdateEngineCheck.checked));
 
 function applyClearMusicOnExit(enabled) {
@@ -311,6 +318,7 @@ async function runEngineSetup({ title = 'Installing TETR.IO Engine', initialSub 
       toast.dismiss(4200);
       engineSetupToast = null;
     }
+    await refreshEngineBackups();
     return st;
   } catch (err) {
     if (toast && engineSetupToast === toast) {
@@ -378,7 +386,65 @@ async function runEngineUpdateCheck({ silent = false, autoUpdate = true } = {}) 
     if (checkEngineUpdateBtn) checkEngineUpdateBtn.disabled = false;
   }
 }
-checkEngineUpdateBtn?.addEventListener('click', () => runEngineUpdateCheck({ silent: false, autoUpdate: true }));
+checkEngineUpdateBtn?.addEventListener('click', () => runEngineUpdateCheck({ silent: false, autoUpdate: Boolean(autoUpdateEngineCheck?.checked) }));
+
+async function refreshEngineBackups() {
+  if (!engineBackupSelect || !rollbackEngineBtn || !window.api?.listEngineBackups) return;
+  try {
+    const backups = await window.api.listEngineBackups();
+    engineBackupSelect.innerHTML = '';
+    if (!Array.isArray(backups) || backups.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No backup available';
+      engineBackupSelect.appendChild(opt);
+      engineBackupSelect.disabled = true;
+      rollbackEngineBtn.disabled = true;
+      return;
+    }
+    backups.forEach((b, idx) => {
+      const opt = document.createElement('option');
+      opt.value = b.name;
+      const ver = shortEngineHv(b.version) || b.version || b.name;
+      opt.textContent = idx === 0 ? `Backup: ${ver} (newest)` : `Backup: ${ver}`;
+      engineBackupSelect.appendChild(opt);
+    });
+    engineBackupSelect.disabled = false;
+    rollbackEngineBtn.disabled = busy || queueRunning;
+  } catch {
+    engineBackupSelect.disabled = true;
+    rollbackEngineBtn.disabled = true;
+  }
+}
+
+rollbackEngineBtn?.addEventListener('click', async () => {
+  if (!window.api?.rollbackEngine || busy || queueRunning) return;
+  const targetName = engineBackupSelect?.value || '';
+  if (!targetName) return;
+  busy = true;
+  rollbackEngineBtn.disabled = true;
+  updateButtons();
+  try {
+    const res = await window.api.rollbackEngine(targetName);
+    const verShort = shortEngineHv(res?.version) || res?.version || '';
+    await refreshClientStatus();
+    await refreshEngineBackups();
+    if (engineUpdateStatus) engineUpdateStatus.textContent = verShort ? `Rolled back (${verShort})` : 'Rolled back';
+    statusText.textContent = verShort ? `Rolled back TETR.IO engine to ${verShort}.` : 'Rolled back TETR.IO engine.';
+    showCornerNotice('TETR.IO Engine Rolled Back', verShort ? `Active version: ${verShort}` : 'Previous backup restored');
+  } catch (err) {
+    const msg = err?.message || String(err);
+    statusText.textContent = `Rollback failed: ${msg}`;
+    if (engineUpdateStatus) engineUpdateStatus.textContent = `Rollback failed: ${msg}`;
+    showCornerNotice('Rollback Failed', msg, 6000);
+  } finally {
+    busy = false;
+    updateButtons();
+    await refreshEngineBackups();
+  }
+});
+
+refreshEngineBackups();
 function showCornerNotice(title, sub, durationMs = 4200) {
   if (!toastStack) return;
   const flipToastStack = (mutate) => {
@@ -893,10 +959,54 @@ function fillBgmTracks(mode, keepId) {
   }
   if (keepId && list.some(([id]) => id === keepId)) bgmTrackSelect.value = keepId;
 }
+const ZENITH_FLOORS = [
+  { floor: 1, name: 'Hall of Beginnings', alt: '0–50m' },
+  { floor: 2, name: 'The Hotel', alt: '50–150m' },
+  { floor: 3, name: 'The Casino', alt: '150–300m' },
+  { floor: 4, name: 'The Arena', alt: '300–450m' },
+  { floor: 5, name: 'The Museum', alt: '450–650m' },
+  { floor: 6, name: 'Abandoned Offices', alt: '650–850m' },
+  { floor: 7, name: 'The Laboratory', alt: '850–1100m' },
+  { floor: 8, name: 'The Core', alt: '1100–1350m' },
+  { floor: 9, name: 'Corruption', alt: '1350–1650m' },
+  { floor: 10, name: 'Platform of the Gods', alt: '1650m+' },
+];
+const qpFloorBgmSection = document.getElementById('qpFloorBgmSection');
+const qpFloorBgmListEl = document.getElementById('qpFloorBgmList');
+const clearQpFloorBgmBtn = document.getElementById('clearQpFloorBgmBtn');
+let qpBgmFloors = {}; // { "1".."10": { source, title, artist } }
+var isQpBgmActive = false;
+var bgmModeBeforeQp = null;
+
+function applyQpBgmMode(isQp) {
+  if (isQp && !isQpBgmActive) {
+    isQpBgmActive = true;
+    bgmModeBeforeQp = bgmModeSelect.value;
+    if (bgmModeSelect.value !== 'custom') bgmModeSelect.value = 'default';
+  } else if (!isQp && isQpBgmActive) {
+    isQpBgmActive = false;
+    if (bgmModeBeforeQp && bgmModeSelect.value === 'default') {
+      bgmModeSelect.value = bgmModeBeforeQp;
+    }
+    bgmModeBeforeQp = null;
+  }
+  syncBgmUi();
+}
+
 function syncBgmUi() {
+  for (const o of bgmModeSelect?.options || []) {
+    if (o.value === 'default') {
+      o.textContent = isQpBgmActive ? 'Default (Tower Music)' : 'Default';
+    } else if (o.value === 'calm' || o.value === 'battle' || o.value === 'blitz') {
+      o.hidden = isQpBgmActive;
+      o.disabled = isQpBgmActive;
+    }
+  }
+  if (isQpBgmActive && bgmModeSelect.value !== 'custom') bgmModeSelect.value = 'default';
   const mode = bgmModeSelect.value;
-  bgmTrackField.classList.toggle('hidden', mode !== 'calm' && mode !== 'battle');
+  bgmTrackField.classList.toggle('hidden', isQpBgmActive || (mode !== 'calm' && mode !== 'battle'));
   customBgmField.classList.toggle('hidden', mode !== 'custom');
+  qpFloorBgmSection?.classList.toggle('hidden', !(isQpBgmActive && mode === 'custom'));
 }
 const fireCheck = document.getElementById('fireCheck');
 const spinCheck = document.getElementById('spinCheck');
@@ -1244,14 +1354,157 @@ function addCustomBgmSources(sources) {
   scheduleClip();
 }
 
+async function resolveQpFloorItemTitle(floorKey, item) {
+  const s = String(item?.source || '').trim();
+  if (!s || item.title || !/^https?:\/\//i.test(s)) return;
+  try {
+    const u = new URL(s);
+    const host = u.hostname.replace(/^www\./, '').toLowerCase();
+    if (!['youtube.com', 'youtu.be', 'music.youtube.com', 'm.youtube.com'].includes(host)) return;
+    const res = await fetch(`https://www.youtube.com/oembed?url=${encodeURIComponent(s)}&format=json`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const rawTitle = String(data?.title || '').trim();
+    if (rawTitle && qpBgmFloors[floorKey] === item && !item.title) {
+      const parsed = parseArtistAndTitle(rawTitle, data?.author_name || '');
+      item.title = parsed.title;
+      if (!item.artist && parsed.artist) item.artist = parsed.artist;
+      renderQpFloorBgmList();
+      saveEngineConfig();
+    }
+  } catch {}
+}
+
+function setQpFloorBgm(floor, source) {
+  const key = String(floor);
+  const s = String(source || '').trim();
+  if (!s) {
+    delete qpBgmFloors[key];
+  } else {
+    const prev = qpBgmFloors[key];
+    const meta = parseTrackMeta(s);
+    const entry = {
+      source: s,
+      title: prev && prev.source === s ? prev.title : meta.title,
+      artist: prev && prev.source === s ? prev.artist : meta.artist,
+    };
+    qpBgmFloors[key] = entry;
+    resolveQpFloorItemTitle(key, entry);
+  }
+  renderQpFloorBgmList();
+  saveEngineConfig();
+  scheduleClip();
+}
+
+function renderQpFloorBgmList() {
+  if (!qpFloorBgmListEl) return;
+  qpFloorBgmListEl.innerHTML = '';
+  const showMeta = nowPlayingCheck ? nowPlayingCheck.checked : true;
+  for (const f of ZENITH_FLOORS) {
+    const key = String(f.floor);
+    const item = qpBgmFloors[key] || null;
+    const row = document.createElement('div');
+    row.className = 'qp-floor-bgm-row';
+
+    const head = document.createElement('div');
+    head.className = 'qp-floor-bgm-row-head';
+    const badge = document.createElement('span');
+    badge.className = 'qp-floor-badge';
+    badge.textContent = `F${f.floor}`;
+    const nameEl = document.createElement('span');
+    nameEl.className = 'qp-floor-name';
+    nameEl.textContent = f.name;
+    const altEl = document.createElement('span');
+    altEl.className = 'qp-floor-alt';
+    altEl.textContent = f.alt;
+    head.append(badge, nameEl, altEl);
+    row.appendChild(head);
+
+    const inputRow = document.createElement('div');
+    inputRow.className = 'input-row';
+    const srcInput = document.createElement('input');
+    srcInput.type = 'text';
+    srcInput.placeholder = 'Fallback to playlist (or paste path / URL)';
+    srcInput.value = item?.source || '';
+    srcInput.title = item?.source || '';
+    srcInput.addEventListener('change', () => setQpFloorBgm(f.floor, srcInput.value));
+    srcInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        setQpFloorBgm(f.floor, srcInput.value);
+      }
+    });
+
+    const browseBtn = document.createElement('button');
+    browseBtn.type = 'button';
+    browseBtn.className = 'btn btn-secondary btn-sm';
+    browseBtn.textContent = 'Browse';
+    browseBtn.addEventListener('click', async () => {
+      const picked = await window.api.pickMedia('bgm');
+      if (!picked) return;
+      const src = Array.isArray(picked) ? picked[0] : picked;
+      if (src) setQpFloorBgm(f.floor, src);
+    });
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'btn btn-secondary btn-sm';
+    clearBtn.textContent = '✕';
+    clearBtn.title = `Clear F${f.floor} track`;
+    clearBtn.disabled = !item?.source;
+    clearBtn.addEventListener('click', () => setQpFloorBgm(f.floor, ''));
+
+    inputRow.append(srcInput, browseBtn, clearBtn);
+    row.appendChild(inputRow);
+
+    if (showMeta && item?.source) {
+      const meta = document.createElement('div');
+      meta.className = 'bgm-track-meta';
+      const titleInput = document.createElement('input');
+      titleInput.type = 'text';
+      titleInput.placeholder = 'Title (optional)';
+      titleInput.value = item.title || '';
+      titleInput.addEventListener('input', () => {
+        item.title = titleInput.value;
+        saveEngineConfig();
+      });
+      titleInput.addEventListener('change', () => scheduleClip());
+
+      const artistInput = document.createElement('input');
+      artistInput.type = 'text';
+      artistInput.placeholder = 'Artist (optional)';
+      artistInput.value = item.artist || '';
+      artistInput.addEventListener('input', () => {
+        item.artist = artistInput.value;
+        saveEngineConfig();
+      });
+      artistInput.addEventListener('change', () => scheduleClip());
+
+      meta.append(titleInput, artistInput);
+      row.appendChild(meta);
+    }
+
+    qpFloorBgmListEl.appendChild(row);
+  }
+}
+
+clearQpFloorBgmBtn?.addEventListener('click', () => {
+  qpBgmFloors = {};
+  renderQpFloorBgmList();
+  saveEngineConfig();
+  scheduleClip();
+});
+
 function saveEngineConfig() {
   try {
     const data = {};
     for (const [key, el] of engineValueControls) data[key] = el.value;
-    // don't let the Quick Play value replace the user's saved Background Opacity
+    // don't let the Quick Play value replace the user's saved Background Opacity / BGM mode
     if (qpBgActive && bgOpacityBeforeQp !== null) data.bgOpacity = bgOpacityBeforeQp;
+    if (isQpBgmActive && bgmModeBeforeQp && data.bgmMode === 'default') data.bgmMode = bgmModeBeforeQp;
     for (const [key, el] of engineCheckControls) data[key] = checkPref(el);
     data.customBgmList = customBgmList;
+    data.qpBgmFloors = qpBgmFloors;
     localStorage.setItem(ENGINE_STORAGE_KEY, JSON.stringify(data));
   } catch { }
 }
@@ -1315,6 +1568,21 @@ function loadEngineConfig() {
       resolvePlaylistItemTitle(entry);
       resolvePlaylistItemDuration(entry);
     }
+    qpBgmFloors = {};
+    if (data.qpBgmFloors && typeof data.qpBgmFloors === 'object') {
+      for (let f = 1; f <= 10; f++) {
+        const key = String(f);
+        const t = data.qpBgmFloors[key];
+        if (t && typeof t.source === 'string' && t.source.trim()) {
+          qpBgmFloors[key] = {
+            source: t.source.trim(),
+            title: String(t.title || ''),
+            artist: String(t.artist || ''),
+          };
+        }
+      }
+    }
+    renderQpFloorBgmList();
     for (const [input, label] of rangeBindings) {
       label.textContent = `${input.value}%`;
     }
@@ -2058,9 +2326,10 @@ async function loadReplayFile(filePath, outputDirFromPath = null, { recent = tru
     applyQpBackgroundDefault(isQp2);
     // Old Attack Style is a Season 1 look: locked off for Quick Play
     setCheckLock(oldAttackCheck, isQp2);
-    // Quick Play keeps its own tower background and music: hide both choices
+    // Quick Play keeps its own tower background, while supporting default or custom (playlist / per-floor) music
     customBgField?.classList.toggle('hidden', isQp2);
-    bgmGroup?.classList.toggle('hidden', isQp2);
+    bgmGroup?.classList.remove('hidden');
+    applyQpBgmMode(isQp2);
     countdownLockedByMode = isQp2;
     if (isQp2) {
       countdownCheck.checked = false;
@@ -2111,6 +2380,7 @@ async function loadReplayFile(filePath, outputDirFromPath = null, { recent = tru
       }
       syncHudDisabledStates();
       renderCustomBgmPlaylist();
+      renderQpFloorBgmList();
     }
     if (winnerScreenCheck) {
       if (isQp2 || info.singleplayer) {
@@ -2978,8 +3248,15 @@ function buildJobOptions() {
     custombg: effectiveCustomBg(),
     custombgm: customBgmList[0]?.source || customBgmInput.value.trim(),
     custombgmlist: customBgmList.map((t) => ({ source: t.source, title: t.title || '', artist: t.artist || '' })),
-    // Background Music: default / calm / battle (bgmtrack = TETR.IO song id) / custom (custombgm file)
-    bgmmode: bgmModeSelect.value,
+    qpbgmfloors: isQpBgmActive
+      ? Object.fromEntries(
+        Object.entries(qpBgmFloors)
+          .filter(([, t]) => t && String(t.source || '').trim())
+          .map(([k, t]) => [k, { source: t.source.trim(), title: t.title || '', artist: t.artist || '' }])
+      )
+      : {},
+    // Background Music: default / calm / battle (bgmtrack = TETR.IO song id) / custom (custombgm file / QP per-floor)
+    bgmmode: isQpBgmActive && bgmModeSelect.value !== 'custom' ? 'default' : bgmModeSelect.value,
     bgmtrack: bgmTrackSelect.value || '',
     // Match Name (Versus replays): replaces VERSUS wherever the match is named; empty = VERSUS
     matchname: winByField && !winByField.classList.contains('hidden') ? matchNameInput.value.trim().slice(0, 32) : '',

@@ -13,7 +13,13 @@ const { webFrame } = require('electron');
 webFrame.executeJavaScript(clockSource);
 webFrame.executeJavaScript(audioHookSource);
 
-window.__rendererBridge = {
+// Keep the internal IPC bridge off named window globals (uses a Symbol key)
+const BRIDGE_KEY = Symbol.for('trdr.ipc.bridge');
+Object.defineProperty(window, BRIDGE_KEY, {
+  enumerable: false,
+  configurable: true,
+  writable: true,
+  value: {
   sendProgress: (data) => ipcRenderer.send('render:progress', data),
   sendVideoChunk: (uint8Array) => ipcRenderer.invoke('render:video-chunk', uint8Array),
   sendRawFrame: (uint8Array) => ipcRenderer.invoke('render:raw-frame', uint8Array),
@@ -28,5 +34,6 @@ window.__rendererBridge = {
     const b = await fs.promises.readFile(p);
     return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
   },
-};
+  },
+});
 

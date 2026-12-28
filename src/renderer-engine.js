@@ -6,21 +6,12 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { BrowserWindow, session, ipcMain } = require('electron');
 const session_ = session;
-const { installOfflineClientProtocol, hasPreparedClient, prepareClient, ensureFfmpeg } = require('./client-cache');
+const { installOfflineClientProtocol, hasPreparedClient, prepareClient, findFfmpegPath, ensureFfmpeg } = require('./client-cache');
 const { HIDE_REPLAY_UI_CSS } = require('./client-patcher');
 const { readReplay, buildTetrioPlusAppearance, parseRoundSelection } = require('./replay');
 
 function getFfmpegPath(cacheDir = null) {
-  const binName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-  if (process.resourcesPath) {
-    const bundled = path.join(process.resourcesPath, 'bin', binName);
-    if (fs.existsSync(bundled)) return bundled;
-  }
-  if (cacheDir) {
-    const userBin = path.join(path.dirname(path.resolve(cacheDir)), 'bin', binName);
-    if (fs.existsSync(userBin)) return userBin;
-  }
-  return 'ffmpeg';
+  return findFfmpegPath(cacheDir) || 'ffmpeg';
 }
 
 function extractYouTubeId(urlStr) {
@@ -189,6 +180,26 @@ async function resolveCustomBgmList(videoOverrides, cacheDir, onProgress = () =>
   videoOverrides.custombgmlist = resolved;
   videoOverrides.custombgm = resolved[0]?.path || '';
   videoOverrides.custombgmtitle = resolved[0]?.title || '';
+
+  const rawFloors = videoOverrides.qpbgmfloors && typeof videoOverrides.qpbgmfloors === 'object'
+    ? videoOverrides.qpbgmfloors
+    : null;
+  const resolvedFloors = {};
+  if (rawFloors) {
+    for (let f = 1; f <= 10; f++) {
+      const item = rawFloors[String(f)] || rawFloors[f];
+      const src = String(item?.source || item?.path || '').trim();
+      if (!src) continue;
+      const r = await resolveCustomMediaUrl(src, 'bgm', cacheDir, onProgress);
+      if (!r.path) continue;
+      resolvedFloors[String(f)] = {
+        path: r.path,
+        title: String(item?.title || '').trim() || r.title || '',
+        artist: String(item?.artist || '').trim(),
+      };
+    }
+  }
+  videoOverrides.qpbgmfloors = resolvedFloors;
 }
 
 function runFfmpeg(args, cacheDir = null) {
@@ -1320,11 +1331,21 @@ function createClipServer({ cacheDir, emit }) {
           else reject(new Error(`ffmpeg exited with code ${code}:\n${stderr.slice(-800)}`));
         });
       });
+      // Prevent unhandled rejection if ffmpeg exits before videoProcDone is awaited
+      cur.videoProcDone.catch(() => {});
     };
     const writeTo = (stream, buf) =>
       new Promise((resolve) => {
-        if (!stream.write(buf)) stream.once('drain', resolve);
-        else resolve();
+        if (!stream || stream.destroyed || stream.writableEnded) {
+          resolve();
+          return;
+        }
+        try {
+          if (!stream.write(buf)) stream.once('drain', resolve);
+          else resolve();
+        } catch {
+          resolve();
+        }
       });
     s.onProgressIpc = (_ev, data) => {
       if (s.cur && data?.stage) s.cur.progress({ stage: data.stage, progress: data.progress });
