@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('api', {
   startRender: (options) => ipcRenderer.invoke('app:start-render', options),
   stopRender: () => ipcRenderer.invoke('app:stop-render'),
   renderClip: (options) => ipcRenderer.invoke('app:render-clip', options),
+  renderLayoutPreview: (options) => ipcRenderer.invoke('app:render-layout-preview', options),
+  getLayoutAssets: () => ipcRenderer.invoke('app:get-layout-assets'),
   stopClip: () => ipcRenderer.invoke('app:stop-clip'),
   openFolder: (filePath) => ipcRenderer.invoke('app:open-folder', filePath),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),

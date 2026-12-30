@@ -75,6 +75,8 @@ const INIT_SCRIPT: &str = r#"
     startRender: (options) => invoke('startRender', { options }),
     stopRender: () => invoke('stopRender'),
     renderClip: (options) => invoke('renderClip', { options }),
+    renderLayoutPreview: (options) => invoke('renderLayoutPreview', { options }),
+    getLayoutAssets: () => invoke('getLayoutAssets'),
     stopClip: () => invoke('stopClip'),
     openFolder: (filePath) => invoke('openFolder', { filePath }),
     openExternal: (url) => invoke('openExternal', { url }),
@@ -221,10 +223,22 @@ fn on_clip_event(v: Value, proxy: &EventLoopProxy<UserEvent>, dir: &Path) {
                 }
             }
         }
-        "clip-error" => {
+        "clip-error" | "snapshot-error" => {
             if let Some(id) = take_pending(gen) {
                 let msg = v.get("message").and_then(|s| s.as_str()).unwrap_or("Preview failed").to_string();
                 send_resolve(proxy, id, false, Value::String(msg));
+            }
+        }
+        "snapshot-done" => {
+            match take_pending(gen) {
+                Some(id) if gen == CLIP_GEN.load(Ordering::SeqCst) => {
+                    let snap = v.get("snapshot").cloned().unwrap_or(Value::Null);
+                    send_resolve(proxy, id, true, snap);
+                }
+                Some(id) => {
+                    send_resolve(proxy, id, false, Value::String("superseded".to_string()));
+                }
+                None => {}
             }
         }
         "server-exit" => {
@@ -304,6 +318,66 @@ fn start_clip(opts: &Value, id: u64, proxy: EventLoopProxy<UserEvent>, cache_dir
             .unwrap_or(false);
         if !sent {
             // the engine stopped answering: drop it so the next request starts a fresh one
+            stop_clip_server();
+            if let Some(id) = take_pending(gen) {
+                send_resolve(&proxy, id, false, Value::String("Could not reach the preview engine.".to_string()));
+            }
+        }
+    });
+}
+
+fn start_layout_preview(opts: &Value, id: u64, proxy: EventLoopProxy<UserEvent>, cache_dir: &Path) {
+    let gen = CLIP_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    resolve_all_pending(&proxy, "superseded");
+    if let Ok(mut l) = CLIP_PENDING.lock() {
+        l.push((gen, id));
+    }
+    let opts = opts.clone();
+    let dir = cache_dir.join("preview-clips");
+    std::thread::spawn(move || {
+        let _serial = CLIP_SPAWN_LOCK.lock();
+        if CLIP_GEN.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let _ = std::fs::create_dir_all(&dir);
+        let running = CLIP_SERVER
+            .lock()
+            .map(|mut g| matches!(g.as_mut().map(|(c, _)| c.try_wait()), Some(Ok(None))))
+            .unwrap_or(false);
+        if !running {
+            let ev_proxy = proxy.clone();
+            let ev_dir = dir.clone();
+            match worker::spawn_clip_server(move |v| on_clip_event(v, &ev_proxy, &ev_dir)) {
+                Ok(server) => {
+                    if let Ok(mut g) = CLIP_SERVER.lock() {
+                        *g = Some(server);
+                    }
+                }
+                Err(e) => {
+                    if let Some(id) = take_pending(gen) {
+                        send_resolve(&proxy, id, false, Value::String(e));
+                    }
+                    return;
+                }
+            }
+        }
+        let clip = parse_clip_spec(opts.get("clip").and_then(|s| s.as_str()).unwrap_or("1:0:1"));
+        let line = json!({
+            "cmd": "snapshot",
+            "id": gen,
+            "options": opts,
+            "clip": clip,
+        })
+        .to_string();
+        let sent = CLIP_SERVER
+            .lock()
+            .ok()
+            .and_then(|mut g| {
+                g.as_mut()
+                    .map(|(_, sock)| writeln!(sock, "{line}").is_ok() && sock.flush().is_ok())
+            })
+            .unwrap_or(false);
+        if !sent {
             stop_clip_server();
             if let Some(id) = take_pending(gen) {
                 send_resolve(&proxy, id, false, Value::String("Could not reach the preview engine.".to_string()));
@@ -644,6 +718,28 @@ fn handle_ipc_request(
             let opts = args.get("options").cloned().unwrap_or(Value::Null);
             start_clip(&opts, id, proxy, &cache_dir);
         }
+        "renderLayoutPreview" => {
+            let opts = args.get("options").cloned().unwrap_or(Value::Null);
+            start_layout_preview(&opts, id, proxy, &cache_dir);
+        }
+        "getLayoutAssets" => {
+            let cdir = cache_dir.clone();
+            std::thread::spawn(move || {
+                let mut map = serde_json::Map::new();
+                for (key, slug) in [
+                    ("hunFont", "hun"),
+                    ("queuePng", "queue"),
+                    ("gridPng", "grid"),
+                    ("boardPng", "board"),
+                    ("minoPng", "mino"),
+                ] {
+                    if lookup_cached_tetrio_asset(&cdir, slug).is_some() {
+                        map.insert(key.to_string(), Value::String(format!("tetrio-asset/{slug}")));
+                    }
+                }
+                send_resolve(&proxy, id, true, Value::Object(map));
+            });
+        }
         "stopClip" => {
             CLIP_GEN.fetch_add(1, Ordering::SeqCst);
             resolve_all_pending(&proxy, "superseded");
@@ -791,6 +887,60 @@ fn handle_ipc_request(
     }
 }
 
+fn lookup_cached_tetrio_asset(cache_dir: &Path, slug: &str) -> Option<(PathBuf, String)> {
+    let patterns: &[&str] = match slug {
+        "hun" => &["/res/font/hun2.ttf", "/res/font/hun.ttf"],
+        "queue" => &["/res/skins/board/generic/queue.png"],
+        "grid" => &["/res/skins/board/generic/grid.png"],
+        "board" => &["/res/skins/board/generic/board.png"],
+        "mino" => &["/res/skins/minos/tetrio.2x.png", "/res/skins/minos/tetrio.png"],
+        _ => return None,
+    };
+    let raw = std::fs::read_to_string(cache_dir.join("manifest.json")).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    let entries = val.get("entries")?.as_object()?;
+    for pat in patterns {
+        for (k, ent) in entries {
+            if !k.starts_with("GET ") {
+                continue;
+            }
+            let pathname = k[4..].split('?').next().unwrap_or("");
+            if pathname.ends_with(pat) {
+                if let Some(hash) = ent.get("hash").and_then(|h| h.as_str()) {
+                    let p = cache_dir.join("objects").join(hash);
+                    if p.is_file() {
+                        let mime = ent
+                            .get("type")
+                            .and_then(|t| t.as_str())
+                            .unwrap_or(if slug == "hun" { "font/ttf" } else { "image/png" })
+                            .to_string();
+                        return Some((p, mime));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn serve_tetrio_asset(cache_dir: &Path, slug: &str) -> Response<Cow<'static, [u8]>> {
+    if let Some((path, mime)) = lookup_cached_tetrio_asset(cache_dir, slug) {
+        if let Ok(bytes) = std::fs::read(path) {
+            return Response::builder()
+                .status(200)
+                .header("Content-Type", mime)
+                .header("Cache-Control", "public, max-age=3600")
+                .body(Cow::Owned(bytes))
+                .unwrap();
+        }
+    }
+    Response::builder()
+        .status(404)
+        .header("Content-Type", "text/plain")
+        .body(Cow::Borrowed(&b"Not Found"[..]))
+        .unwrap()
+}
+
 fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
     let clean = path.trim_start_matches('/');
     let (mime, body): (&str, &'static [u8]) = match clean {
@@ -840,12 +990,16 @@ fn main() -> wry::Result<()> {
     let ipc_proxy = proxy.clone();
     let drop_proxy = proxy.clone();
 
+    let proto_cache = cache_dir.clone();
     let builder = WebViewBuilder::new()
-        .with_custom_protocol("app".into(), |_webview_id, req| {
-            if req.uri().path() == "/clip.mp4" {
+        .with_custom_protocol("app".into(), move |_webview_id, req| {
+            let p = req.uri().path();
+            if p == "/clip.mp4" {
                 serve_clip(&req)
+            } else if let Some(slug) = p.strip_prefix("/tetrio-asset/") {
+                serve_tetrio_asset(&proto_cache, slug)
             } else {
-                serve_asset(req.uri().path())
+                serve_asset(p)
             }
         })
         .with_url("app://localhost/index.html")

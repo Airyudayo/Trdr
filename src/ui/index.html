@@ -24,7 +24,7 @@
         <div id="tabIndicator" class="tab-indicator"></div>
         <button class="tab-btn active" data-tab="render" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="M16 10.5l5-3v9l-5-3z"/></svg>Render</button>
         <button class="tab-btn" data-tab="engine" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 17h16M9 4v6M15 14v6"/></svg>Customize</button>
-        <button class="tab-btn is-collapsed" data-tab="hud" role="tab" aria-hidden="true" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="7" y="7" width="10" height="3" rx="1"/><rect x="6" y="13" width="4" height="5" rx="1"/><rect x="14" y="13" width="4" height="5" rx="1"/></svg>Layout</button>
+        <button class="tab-btn" data-tab="hud" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><rect x="7" y="7" width="10" height="3" rx="1"/><rect x="6" y="13" width="4" height="5" rx="1"/><rect x="14" y="13" width="4" height="5" rx="1"/></svg>Layout</button>
         <button class="tab-btn" data-tab="info" role="tab"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11v6M12 7v.5M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18z"/></svg>About</button>
       </nav>
 
@@ -614,11 +614,19 @@
             <h2>Layout Editor</h2>
             <div class="hud-toolbar">
               <button id="hudModeBtn" type="button" class="btn btn-secondary btn-sm">Preview: 2P Versus</button>
+              <button id="hudRefreshBtn" type="button" class="btn btn-secondary btn-sm" title="Jump to another frame in the replay">New Frame</button>
+              <button id="hudOverlayToggleBtn" type="button" class="btn btn-secondary btn-sm" title="Show or hide color-coded bounding boxes">Inspector: On</button>
               <button id="hudResetAllBtn" type="button" class="btn btn-secondary btn-sm">Reset All</button>
             </div>
           </div>
-          <p class="field-hint" style="margin: 0;">Drag Board, Scoreboard, or Profile directly on the canvas, or fine-tune offsets &amp; scale below. Positions scale proportionally at 720p, 1080p, and 1440p.</p>
+          <p class="field-hint" style="margin: 0;">Live preview rendered directly by the TETR.IO engine (supports Blank Board without loading a replay). Drag any box or fine-tune below.</p>
           <div id="hudStage" class="hud-stage">
+            <canvas id="hudBlankCanvas" class="hud-blank-canvas" width="1920" height="1080"></canvas>
+            <img id="hudEnginePreview" class="hud-engine-img hidden" alt="Live engine layout preview" draggable="false" />
+            <div id="hudEnginePlaceholder" class="hud-engine-placeholder hidden">
+              <strong id="hudPlaceholderTitle">Rendering live engine preview...</strong>
+              <small id="hudPlaceholderSub">Starting TETR.IO engine...</small>
+            </div>
             <div class="hud-guide-v"></div>
             <div class="hud-guide-h"></div>
             <div id="hudBoxBoard" class="hud-box hud-box-board" data-hud-key="board" title="Drag to move Board">
@@ -626,20 +634,60 @@
               <small id="hudBoxBoardMeta">0, 0</small>
             </div>
             <div id="hudBoxScoreboard" class="hud-box hud-box-scoreboard" data-hud-key="scoreboard" title="Drag to move Scoreboard">
-              <span>Scoreboard</span>
-              <small id="hudBoxScoreboardMeta">0, 0 · 100%</small>
+              <span class="hud-insp-pill hud-cat-hud" id="hudBoxScoreboardMeta">referee.header</span>
             </div>
             <div id="hudBoxProfile" class="hud-box hud-box-profile" data-hud-key="profile" title="Drag to move Profile">
-              <span>Profile</span>
-              <small id="hudBoxProfileMeta">0, 0 · 100%</small>
+              <span class="hud-insp-pill hud-cat-overlays" id="hudBoxProfileMeta">overlay.profile[0]</span>
             </div>
             <div id="hudBoxProfile2" class="hud-box hud-box-profile" data-hud-key="profile" title="Drag to move Profile">
-              <span>Profile P2</span>
-              <small id="hudBoxProfile2Meta">0, 0 · 100%</small>
+              <span class="hud-insp-pill hud-cat-overlays" id="hudBoxProfile2Meta">overlay.profile[1]</span>
             </div>
             <div id="hudBoxNowPlaying" class="hud-box hud-box-nowplaying" data-hud-key="nowPlaying" title="Drag to move Now Playing">
-              <span>Now Playing</span>
-              <small id="hudBoxNowPlayingMeta">0, 0 · 100%</small>
+              <span class="hud-insp-pill hud-cat-overlays" id="hudBoxNowPlayingMeta">overlay.nowplaying</span>
+            </div>
+            <div id="hudSnapGuides" class="hud-snap-guides"></div>
+            <div id="hudDetailOverlay" class="hud-detail-overlay"></div>
+          </div>
+        </section>
+
+        <section id="hudBoardDetailsCard" class="card" style="grid-column: 1 / -1;">
+          <div class="card-head-row">
+            <h2>Board Details <span id="hudDetailActiveName" class="hud-detail-current is-empty">None</span></h2>
+            <div class="hud-toolbar">
+              <div id="hudDetailScopeBar" class="hud-scope-bar" role="group" aria-label="Target player mode">
+                <button type="button" class="hud-scope-btn is-active" data-mode="both">Both</button>
+                <button type="button" class="hud-scope-btn" data-mode="separate" title="Edit P1 &amp; P2 separately (click a box on the board, or click again to switch P1/P2)">Separate</button>
+              </div>
+              <button id="hudDetailResetBtn" type="button" class="btn btn-secondary btn-sm" disabled>Reset Selected</button>
+              <button id="hudDetailResetAllBtn" type="button" class="btn btn-secondary btn-sm">Reset All Details</button>
+            </div>
+          </div>
+          <p class="field-hint" style="margin: 0 0 8px 0;">Adjust every counter, callout (T-Spin, Clear, B2B, Combo), bar, Hold, Next, Replay tag &amp; Username individually — switch to Separate and click any box on P1 or P2's board to customize each player independently.</p>
+          <div id="hudDetailTabs" class="hud-detail-tabs" role="tablist" aria-label="Board side elements"></div>
+          <div class="hud-detail-controls is-unselected">
+            <label class="check hud-detail-vis-row">
+              <input id="hudDetailVisibleCheck" type="checkbox" checked disabled />
+              <span id="hudDetailVisibleLabel">Select an element above or click on the preview</span>
+            </label>
+            <div class="two-col">
+              <div class="field">
+                <label for="hudDetailXRange">X Offset: <strong id="hudDetailXVal">0 px</strong></label>
+                <input id="hudDetailXRange" type="range" min="-1800" max="1800" step="2" value="0" />
+              </div>
+              <div class="field">
+                <label for="hudDetailYRange">Y Offset: <strong id="hudDetailYVal">0 px</strong></label>
+                <input id="hudDetailYRange" type="range" min="-1080" max="1080" step="2" value="0" />
+              </div>
+            </div>
+            <div class="two-col">
+              <div class="field">
+                <label for="hudDetailScaleRange">Scale: <strong id="hudDetailScaleVal">100%</strong></label>
+                <input id="hudDetailScaleRange" type="range" min="40" max="200" step="1" value="100" />
+              </div>
+              <div class="field">
+                <label for="hudDetailOpacityRange">Opacity: <strong id="hudDetailOpacityVal">100%</strong></label>
+                <input id="hudDetailOpacityRange" type="range" min="0" max="100" step="1" value="100" />
+              </div>
             </div>
           </div>
         </section>
@@ -647,16 +695,43 @@
         <section class="card">
           <div class="card-head-row">
             <h2>Board</h2>
-            <button id="hudResetBoardBtn" type="button" class="btn btn-secondary btn-sm">Reset</button>
+            <div class="hud-toolbar">
+              <button id="hudBoardLinkBtn" type="button" class="icon-btn btn-primary" title="Move &amp; scale P1 &amp; P2 boards together (On)" aria-label="Move P1 &amp; P2 boards together">
+                <svg id="hudBoardLinkIcon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></svg>
+              </button>
+              <button id="hudResetBoardBtn" type="button" class="btn btn-secondary btn-sm">Reset</button>
+            </div>
           </div>
           <div class="two-col">
             <div class="field">
-              <label for="hudBoardXRange">X Offset: <strong id="hudBoardXVal">0 px</strong></label>
-              <input id="hudBoardXRange" type="range" min="-600" max="600" step="2" value="0" />
+              <label for="hudBoardXRange">P1 X Offset: <strong id="hudBoardXVal">0 px</strong></label>
+              <input id="hudBoardXRange" type="range" min="-1600" max="1600" step="2" value="0" />
             </div>
             <div class="field">
-              <label for="hudBoardYRange">Y Offset: <strong id="hudBoardYVal">0 px</strong></label>
-              <input id="hudBoardYRange" type="range" min="-400" max="400" step="2" value="0" />
+              <label for="hudBoardYRange">P1 Y Offset: <strong id="hudBoardYVal">0 px</strong></label>
+              <input id="hudBoardYRange" type="range" min="-1000" max="1000" step="2" value="0" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="hudBoardScaleRange">P1 Scale: <strong id="hudBoardScaleVal">100%</strong></label>
+            <input id="hudBoardScaleRange" type="range" min="50" max="150" step="1" value="100" />
+          </div>
+          <div id="hudBoard2Controls" class="hud-collapsible is-collapsed" aria-hidden="true">
+            <div class="hud-collapsible-inner card-subhead">
+              <div class="two-col">
+                <div class="field">
+                  <label for="hudBoard2XRange">P2 X Offset: <strong id="hudBoard2XVal">0 px</strong></label>
+                  <input id="hudBoard2XRange" type="range" min="-1600" max="1600" step="2" value="0" />
+                </div>
+                <div class="field">
+                  <label for="hudBoard2YRange">P2 Y Offset: <strong id="hudBoard2YVal">0 px</strong></label>
+                  <input id="hudBoard2YRange" type="range" min="-1000" max="1000" step="2" value="0" />
+                </div>
+              </div>
+              <div class="field">
+                <label for="hudBoard2ScaleRange">P2 Scale: <strong id="hudBoard2ScaleVal">100%</strong></label>
+                <input id="hudBoard2ScaleRange" type="range" min="50" max="150" step="1" value="100" />
+              </div>
             </div>
           </div>
         </section>
@@ -669,11 +744,11 @@
           <div class="two-col">
             <div class="field">
               <label for="hudScoreboardXRange">X Offset: <strong id="hudScoreboardXVal">0 px</strong></label>
-              <input id="hudScoreboardXRange" type="range" min="-700" max="700" step="2" value="0" />
+              <input id="hudScoreboardXRange" type="range" min="-960" max="960" step="2" value="0" />
             </div>
             <div class="field">
               <label for="hudScoreboardYRange">Y Offset: <strong id="hudScoreboardYVal">0 px</strong></label>
-              <input id="hudScoreboardYRange" type="range" min="-100" max="960" step="2" value="0" />
+              <input id="hudScoreboardYRange" type="range" min="-120" max="1080" step="2" value="0" />
             </div>
           </div>
           <div class="field">
@@ -695,11 +770,11 @@
           <div class="two-col">
             <div class="field">
               <label for="hudProfileXRange">P1 X Offset: <strong id="hudProfileXVal">0 px</strong></label>
-              <input id="hudProfileXRange" type="range" min="-600" max="1200" step="2" value="0" />
+              <input id="hudProfileXRange" type="range" min="-1600" max="1600" step="2" value="0" />
             </div>
             <div class="field">
               <label for="hudProfileYRange">P1 Y Offset: <strong id="hudProfileYVal">0 px</strong></label>
-              <input id="hudProfileYRange" type="range" min="-800" max="200" step="2" value="0" />
+              <input id="hudProfileYRange" type="range" min="-1000" max="400" step="2" value="0" />
             </div>
           </div>
           <div class="two-col">
@@ -716,11 +791,11 @@
             <div class="two-col">
               <div class="field">
                 <label for="hudProfile2XRange">P2 X Offset: <strong id="hudProfile2XVal">0 px</strong></label>
-                <input id="hudProfile2XRange" type="range" min="-1200" max="600" step="2" value="0" />
+                <input id="hudProfile2XRange" type="range" min="-1600" max="1600" step="2" value="0" />
               </div>
               <div class="field">
                 <label for="hudProfile2YRange">P2 Y Offset: <strong id="hudProfile2YVal">0 px</strong></label>
-                <input id="hudProfile2YRange" type="range" min="-800" max="200" step="2" value="0" />
+                <input id="hudProfile2YRange" type="range" min="-1000" max="400" step="2" value="0" />
               </div>
             </div>
             <div class="two-col">
@@ -744,11 +819,11 @@
           <div class="two-col">
             <div class="field">
               <label for="hudNowPlayingXRange">X Offset: <strong id="hudNowPlayingXVal">0 px</strong></label>
-              <input id="hudNowPlayingXRange" type="range" min="-800" max="800" step="2" value="0" />
+              <input id="hudNowPlayingXRange" type="range" min="-960" max="960" step="2" value="0" />
             </div>
             <div class="field">
               <label for="hudNowPlayingYRange">Y Offset: <strong id="hudNowPlayingYVal">0 px</strong></label>
-              <input id="hudNowPlayingYRange" type="range" min="-980" max="980" step="2" value="0" />
+              <input id="hudNowPlayingYRange" type="range" min="-1080" max="1080" step="2" value="0" />
             </div>
           </div>
           <div class="field">
@@ -905,16 +980,6 @@
           <label class="check">
             <input id="disableBlurCheck" type="checkbox" />
             <span>Disable Blur Effects</span>
-          </label>
-        </div>
-      </section>
-
-      <section class="settings-group">
-        <h3>Experimental Options</h3>
-        <div class="field">
-          <label class="check">
-            <input id="expLayoutTabCheck" type="checkbox" />
-            <span>Layout Tab (Experimental)</span>
           </label>
         </div>
       </section>

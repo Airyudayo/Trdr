@@ -202,15 +202,31 @@ async function resolveCustomBgmList(videoOverrides, cacheDir, onProgress = () =>
   videoOverrides.qpbgmfloors = resolvedFloors;
 }
 
-function runFfmpeg(args, cacheDir = null) {
+function runFfmpeg(args, cacheDir = null, signal = null) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('Render stopped by user.'));
+      return;
+    }
     const proc = spawn(getFfmpegPath(cacheDir), args, { stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = '';
+    let killed = false;
+    const onAbort = () => {
+      killed = true;
+      try { if (!proc.killed) proc.kill('SIGKILL'); } catch { }
+      reject(new Error('Render stopped by user.'));
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
     proc.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
     });
-    proc.on('error', (err) => reject(new Error(`Failed to launch ffmpeg: ${err.message}`)));
+    proc.on('error', (err) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (!killed) reject(new Error(`Failed to launch ffmpeg: ${err.message}`));
+    });
     proc.on('close', (code) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (killed) return;
       if (code === 0) resolve();
       else reject(new Error(`ffmpeg exited with code ${code}:\n${stderr.slice(-1500)}`));
     });
@@ -851,17 +867,59 @@ async function renderReplay({
   const videoOnlyMkv = path.join(workDir, 'video.mkv');
   const rawAudioPath = path.join(workDir, 'audio.f32le');
 
+  let aborted = Boolean(signal?.aborted);
+  let rejectAbort = null;
+  const abortPromise = new Promise((_resolve, reject) => {
+    rejectAbort = reject;
+  });
+  abortPromise.catch(() => { });
+  const raceAbort = (promise) => {
+    if (aborted) return Promise.reject(new Error('Render stopped by user.'));
+    return Promise.race([promise, abortPromise]);
+  };
+  const safeWriteStream = (stream, buf) =>
+    new Promise((resolve) => {
+      if (aborted || !stream || stream.destroyed || stream.writableEnded) {
+        resolve();
+        return;
+      }
+      try {
+        if (stream.write(buf)) {
+          resolve();
+          return;
+        }
+      } catch {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        stream.removeListener('drain', done);
+        stream.removeListener('close', done);
+        stream.removeListener('error', done);
+        signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      stream.once('drain', done);
+      stream.once('close', done);
+      stream.once('error', done);
+      signal?.addEventListener('abort', done, { once: true });
+    });
+
   let encoderMode = 'ffmpeg-pipe';
   const audioStream = fs.createWriteStream(rawAudioPath);
+  audioStream.on('error', () => { });
 
   const ffmpegPath = getFfmpegPath(cacheDir);
   let resolvedEncoder = null;
   let videoProc = null;
   let videoStderr = '';
-  let videoProcDone = null;
+  let videoProcDone = Promise.resolve();
 
   function ensureVideoProc(mode = 'ffmpeg-pipe') {
-    if (videoProc) return;
+    if (videoProc || aborted) return;
     if (mode === 'webcodecs') {
       encoderMode = 'webcodecs';
       console.log('[Encoder] Using WebCodecs VideoEncoder (GPU) + FFmpeg stream-copy remux');
@@ -894,16 +952,22 @@ async function renderReplay({
         { stdio: ['pipe', 'pipe', 'pipe'] }
       );
     }
+    videoProc.stdin.on('error', () => { });
     videoProc.stderr.on('data', (c) => {
       videoStderr += c.toString();
     });
     videoProcDone = new Promise((resolve, reject) => {
-      videoProc.on('error', (err) => reject(new Error(`Failed to launch ffmpeg: ${err.message}`)));
+      videoProc.on('error', (err) => {
+        if (aborted) resolve();
+        else reject(new Error(`Failed to launch ffmpeg: ${err.message}`));
+      });
       videoProc.on('close', (code) => {
-        if (code === 0) resolve();
+        if (code === 0 || aborted) resolve();
         else reject(new Error(`ffmpeg video encoder exited with code ${code}:\n${videoStderr.slice(-1500)}`));
       });
     });
+    // Prevent unhandled rejection when killed on Stop Render before await videoProcDone
+    videoProcDone.catch(() => { });
   }
 
   resolvedEncoder = await resolveVideoEncoder(ffmpegPath, encoder, crf, onProgress);
@@ -961,33 +1025,18 @@ async function renderReplay({
     ensureVideoProc(mode);
   };
   const onVideoChunkIpc = (_ev, buf) => {
+    if (aborted) return;
     ensureVideoProc('webcodecs');
-    return new Promise((resolve) => {
-      if (!videoProc.stdin.write(buf)) {
-        videoProc.stdin.once('drain', resolve);
-      } else {
-        resolve();
-      }
-    });
+    return safeWriteStream(videoProc?.stdin, buf);
   };
   const onRawFrameIpc = (_ev, buf) => {
+    if (aborted) return;
     ensureVideoProc('ffmpeg-pipe');
-    return new Promise((resolve) => {
-      if (!videoProc.stdin.write(buf)) {
-        videoProc.stdin.once('drain', resolve);
-      } else {
-        resolve();
-      }
-    });
+    return safeWriteStream(videoProc?.stdin, buf);
   };
   const onAudioChunkIpc = (_ev, buf) => {
-    return new Promise((resolve) => {
-      if (!audioStream.write(buf)) {
-        audioStream.once('drain', resolve);
-      } else {
-        resolve();
-      }
-    });
+    if (aborted) return;
+    return safeWriteStream(audioStream, buf);
   };
   const onCapturePageIpc = createCapturePageHandler({ ses, width, height, isZenith });
   ipcMain.on('render:progress', onProgressIpc);
@@ -1015,14 +1064,17 @@ async function renderReplay({
   win.setContentSize(width, height);
   win.webContents.setZoomFactor(1);
 
-  let aborted = false;
   const onAbort = () => {
     aborted = true;
+    try { rejectAbort?.(new Error('Render stopped by user.')); } catch { }
     try {
       if (!win.isDestroyed()) win.destroy();
     } catch { }
     try {
       if (videoProc && !videoProc.killed) videoProc.kill('SIGKILL');
+    } catch { }
+    try {
+      audioStream.destroy();
     } catch { }
   };
   if (signal) {
@@ -1037,17 +1089,17 @@ async function renderReplay({
       if (level >= 3) console.error('[TETR.IO render error]', message);
     });
     onProgress({ stage: 'Starting TETR.IO engine...', progress: 0.03 });
-    await win.loadURL('https://tetr.io/');
+    await raceAbort(win.loadURL('https://tetr.io/'));
 
     // Inject CSS to completely remove TETR.IO's replay tool UI
-    await win.webContents.insertCSS(HIDE_REPLAY_UI_CSS);
+    await raceAbort(win.webContents.insertCSS(HIDE_REPLAY_UI_CSS));
 
     // Inject export runner script
     const runnerSource = await fsp.readFile(path.join(__dirname, 'injected', 'export-runner.js'), 'utf8');
-    await win.webContents.executeJavaScript(`${runnerSource}\n;true;`);
+    await raceAbort(win.webContents.executeJavaScript(`${runnerSource}\n;true;`));
 
     const replayJson = JSON.stringify({ ...parsed.replay, id: null, shortid: null });
-    const result = await win.webContents.executeJavaScript(
+    const result = await raceAbort(win.webContents.executeJavaScript(
       `window.__runReplayExport(${JSON.stringify({
         replayJson,
         singleplayer: parsed.singleplayer,
@@ -1079,14 +1131,14 @@ async function renderReplay({
         crf,
         clip: clip ? { startSec: Math.max(0, Number(clip.startSec) || 0), durSec: Math.max(0.5, Number(clip.durSec) || 3) } : null,
       })})`
-    );
+    ));
     if (aborted) throw new Error('Render stopped by user.');
 
     if (videoProc) {
       videoProc.stdin.end();
-      await videoProcDone;
+      await raceAbort(videoProcDone);
     }
-    await new Promise((r) => audioStream.end(r));
+    await raceAbort(new Promise((r) => audioStream.end(r)));
 
     onProgress({ stage: 'Muxing MP4 with FFmpeg...', progress: 0.94 });
     console.log(
@@ -1121,9 +1173,9 @@ async function renderReplay({
         '-movflags',
         '+faststart',
         tmpOutput,
-      ], cacheDir);
+      ], cacheDir, signal);
     } else {
-      await runFfmpeg(['-y', '-i', videoOnlyMkv, '-c:v', 'copy', '-movflags', '+faststart', tmpOutput], cacheDir);
+      await runFfmpeg(['-y', '-i', videoOnlyMkv, '-c:v', 'copy', '-movflags', '+faststart', tmpOutput], cacheDir, signal);
     }
     const requestedOutput = absOutput;
     absOutput = await moveIntoPlace(tmpOutput, absOutput);
@@ -1155,7 +1207,7 @@ async function renderReplay({
           '-movflags',
           '+faststart',
           clipPath,
-        ], cacheDir);
+        ], cacheDir, signal);
         roundFiles.push(clipPath);
       }
     }
@@ -1184,6 +1236,9 @@ async function renderReplay({
     try {
       if (videoProc && !videoProc.killed) videoProc.kill('SIGKILL');
     } catch { }
+    try {
+      audioStream.destroy();
+    } catch { }
     await fsp.rm(workDir, { recursive: true, force: true }).catch(() => { });
     try {
       const entries = await fsp.readdir(outDir, { withFileTypes: true });
@@ -1193,7 +1248,10 @@ async function renderReplay({
         }
       }
     } catch { }
-    await ses.clearCache().catch(() => { });
+    await Promise.race([
+      ses.clearCache().catch(() => { }),
+      new Promise((r) => setTimeout(r, 1500)),
+    ]);
   }
 }
 
@@ -1256,14 +1314,263 @@ function buildVideoOverrides({ engineSettings = null, bgOpacity = 100, boardOpac
   return videoOverrides;
 }
 
+function buildBlankParsedReplay(is2P = true) {
+  const emptyBoard = Array.from({ length: 40 }, () => Array(10).fill(null));
+  const emptyStats = {
+    lines: 0,
+    level_lines: 0,
+    level_lines_needed: 1,
+    inputs: 0,
+    holds: 0,
+    score: 0,
+    zenlevel: 1,
+    zenprogress: 0,
+    level: 1,
+    combo: 0,
+    topcombo: 0,
+    combopower: 0,
+    btb: 0,
+    topbtb: 0,
+    btbpower: 0,
+    tspins: 0,
+    piecesplaced: 0,
+    clears: {
+      singles: 0, doubles: 0, triples: 0, quads: 0, pentas: 0,
+      realtspins: 0, minitspins: 0, minitspinsingles: 0, tspinsingles: 0,
+      minitspindoubles: 0, tspindoubles: 0, minitspintriples: 0, tspintriples: 0,
+      minitspinquads: 0, tspinquads: 0, tspinpentas: 0, allclear: 0,
+    },
+    garbage: { sent: 0, sent_nomult: 0, maxspike: 0, maxspike_nomult: 0, received: 0, attack: 0, cleared: 0 },
+    kills: 0,
+    finesse: { combo: 0, faults: 0, perfectpieces: 0 },
+    zenith: {
+      altitude: 0, rank: 1, peakrank: 1, avgrankpts: 0, floor: 0,
+      targetingfactor: 3, targetinggrace: 0, totalbonus: 0,
+      revives: 0, revivesTotal: 0, revivesMaxOfBoth: 0,
+      speedrun: false, speedrun_seen: false, splits: [0, 0, 0, 0, 0, 0, 0, 0, 0],
+    },
+    finaltime: 0,
+  };
+  const handling = { arr: 0, das: 6, dcd: 0, sdf: 41, safelock: true, cancel: false, may20g: true, irs: 'tap', ihs: 'tap' };
+
+  if (!is2P) {
+    const user = { id: '000000000000000000000001', username: 'player 1', avatar_revision: null, banner_revision: null, flags: 0, country: null };
+    const replay = {
+      id: null,
+      gamemode: '40l',
+      ts: new Date().toISOString(),
+      users: [user],
+      version: 1,
+      replay: {
+        frames: 300,
+        events: [
+          { frame: 0, type: 'start', data: {} },
+          { frame: 4, type: 'keydown', data: { key: 'hold', subframe: 0 } },
+          { frame: 6, type: 'keyup', data: { key: 'hold', subframe: 0 } },
+          { frame: 300, type: 'end', data: {} },
+        ],
+        options: {
+          version: 19,
+          anchorseed: true,
+          allow180: true,
+          spinbonuses: 'all-mini+',
+          objective_type: 'lines',
+          objective_count: 40,
+          slot_counter1: 'stopwatch',
+          slot_counter2: 'lines',
+          slot_counter3: 'pieces',
+          slot_counter4: 'keys',
+          slot_counter5: 'finesse',
+          slot_bar2: 'progress',
+          display_username: true,
+          username: 'player 1',
+          can_retry: true,
+          nolockout: true,
+          gameid: 1,
+          seed: 1234567,
+          seed_random: false,
+          g: 0,
+          gincrease: 0,
+          countdown: false,
+          precountdown: 0,
+          prestart: 0,
+          zoominto: 'fast',
+          bgmnoreset: true,
+          song: 'none',
+          handling,
+        },
+        results: {
+          aggregatestats: { apm: 0, pps: 0, vsscore: 0 },
+          stats: emptyStats,
+          gameoverreason: 'clear',
+        },
+      },
+    };
+    return {
+      replay,
+      singleplayer: true,
+      mode: '40l',
+      roundCount: 1,
+      estimatedSeconds: 5,
+      roundDurations: [5],
+      players: [{ id: user.id, username: 'PLAYER 1' }],
+      scoreboard: null,
+    };
+  }
+
+  const u1 = { id: '000000000000000000000001', username: 'player 1', avatar_revision: null, banner_revision: null, flags: 0, country: null };
+  const u2 = { id: '000000000000000000000002', username: 'player 2', avatar_revision: null, banner_revision: null, flags: 0, country: null };
+  const makePlayerRound = (user, order, gameid, targetId, holdPiece) => ({
+    id: user.id,
+    username: user.username,
+    active: true,
+    naturalorder: order,
+    shadows: [],
+    shadowedBy: [null, null],
+    alive: true,
+    lifetime: 5000,
+    stats: { apm: 0, pps: 0, vsscore: 0, garbagesent: 0, garbagereceived: 0, kills: 0, altitude: 0, rank: 1, targetingfactor: 3, targetinggrace: 0, btb: 0, revives: 0 },
+    replay: {
+      frames: 300,
+      events: [
+        { frame: 0, type: 'start', data: {} },
+        {
+          frame: 0,
+          type: 'full',
+          data: {
+            game: {
+              board: emptyBoard,
+              bag: ['t', 'l', 'j', 's', 'z', 'o', 'i'],
+              hold: { piece: holdPiece, locked: false },
+              g: 0,
+              controlling: {
+                lShift: { held: false, arr: 0, das: 0, dir: -1 },
+                rShift: { held: false, arr: 0, das: 0, dir: 1 },
+                lastshift: -1,
+                inputSoftdrop: false,
+              },
+              falling: { type: 't', x: 3, y: 18, r: 0, hy: 18, irs: 0, kick: 0, keys: 0, flags: 0, safelock: 0, locking: 0, lockresets: 0, rotresets: 0, skip: [] },
+              handling,
+              playing: true,
+            },
+            stats: emptyStats,
+            diyusi: 0,
+          },
+        },
+        { frame: 0, type: 'ige', data: { id: 0, frame: 0, type: 'target', data: { targets: [targetId] } } },
+        { frame: 300, type: 'end', data: {} },
+      ],
+      options: {
+        version: 19,
+        seed: 1234567 + order,
+        seed_random: false,
+        countdown: false,
+        countdown_count: 3,
+        precountdown: 0,
+        prestart: 0,
+        mission: 'TETRA LEAGUE',
+        mission_type: 'mission_league',
+        zoominto: 'fast',
+        slot_counter1: 'stopwatch',
+        slot_counter2: 'attack',
+        slot_counter3: 'pieces',
+        slot_counter5: 'vs',
+        slot_bar1: 'impending',
+        display_username: true,
+        hasgarbage: true,
+        bgmnoreset: true,
+        neverstopbgm: true,
+        g: 0,
+        gmargin: 7200,
+        gincrease: 0,
+        garbagemargin: 10800,
+        garbageincrease: 0,
+        openerphase: 14,
+        spinbonuses: 'all-mini+',
+        allow180: true,
+        b2bcharging: true,
+        b2bcharge_base: 3,
+        nolockout: true,
+        noextrawidth: true,
+        song: 'none',
+        latencymode: 'low',
+        handling,
+        gameid,
+        username: user.username,
+      },
+      results: {
+        aggregatestats: { apm: 0, pps: 0, vsscore: 0 },
+        stats: emptyStats,
+        gameoverreason: order === 0 ? 'winner' : 'topout',
+      },
+    },
+  });
+
+  const replay = {
+    id: null,
+    gamemode: 'league',
+    ts: new Date().toISOString(),
+    users: [u1, u2],
+    version: 1,
+    replay: {
+      leaderboard: [
+        { id: u1.id, username: u1.username, active: true, naturalorder: 0, shadows: [], shadowedBy: [null, null], wins: 0, stats: { apm: 0, pps: 0, vsscore: 0 } },
+        { id: u2.id, username: u2.username, active: true, naturalorder: 1, shadows: [], shadowedBy: [null, null], wins: 0, stats: { apm: 0, pps: 0, vsscore: 0 } },
+      ],
+      rounds: [[
+        makePlayerRound(u1, 0, 1001, 1002, 'i'),
+        makePlayerRound(u2, 1, 1002, 1001, 'o'),
+      ]],
+    },
+  };
+  return {
+    replay,
+    singleplayer: false,
+    mode: 'league',
+    roundCount: 1,
+    estimatedSeconds: 5,
+    roundDurations: [5],
+    players: [
+      { id: u1.id, username: 'PLAYER 1' },
+      { id: u2.id, username: 'PLAYER 2' },
+    ],
+    scoreboard: {
+      title: 'TETRA LEAGUE FT5',
+      p1Name: 'PLAYER 1',
+      p2Name: 'PLAYER 2',
+      perRound: [{ s1: 0, s2: 0 }],
+      final: null,
+    },
+  };
+}
+
 function createClipServer({ cacheDir, emit }) {
   const width = 1280;
   const height = 720;
   const fps = 30;
-  let session = null; // { key, win, ses, parsed, isZenith, resolvedEncoder, cur, ipcRegistered }
+  let session = null; // { key, ready, win, ses, parsed, isZenith, resolvedEncoder, cur, ipcRegistered }
   let queued = null;
   let running = false;
   let gen = 0;
+  let activeAbort = null;
+  let activeKeyHint = null;
+
+  const preemptRunning = (nextMsg = null) => {
+    if (!running) return;
+    gen++;
+    try { activeAbort?.abort(); } catch { }
+    const s = session;
+    if (s?.cur?.videoProc && !s.cur.videoProc.killed && s.cur.videoProc.exitCode === null) {
+      try { s.cur.videoProc.kill('SIGKILL'); } catch { }
+    }
+    const nextReplay = nextMsg?.options?.replayPath || '';
+    const sameReplay = Boolean(s && s.ready && activeKeyHint && nextReplay && activeKeyHint === nextReplay);
+    if (sameReplay && s.win && !s.win.isDestroyed()) {
+      s.win.webContents.executeJavaScript('window.__clipAbort = true').catch(() => {});
+    } else if (s) {
+      closeSession().catch(() => {});
+    }
+  };
 
   const closeSession = async () => {
     const s = session;
@@ -1275,6 +1582,7 @@ function createClipServer({ cacheDir, emit }) {
       ipcMain.removeHandler('render:video-chunk');
       ipcMain.removeHandler('render:raw-frame');
       ipcMain.removeHandler('render:audio-chunk');
+      ipcMain.removeHandler('render:capture-page');
       s.ipcRegistered = false;
     }
     try {
@@ -1286,7 +1594,10 @@ function createClipServer({ cacheDir, emit }) {
   };
 
   const openSession = async (opts, key, progress, myGen) => {
-    const parsed = await readReplay(opts.replayPath, { swapSides: Boolean(opts.swapSides) });
+    const useBlank = Boolean(opts.blankBoard) || !opts.replayPath;
+    const parsed = useBlank
+      ? buildBlankParsedReplay(opts.blankMode !== '1p')
+      : await readReplay(opts.replayPath, { swapSides: Boolean(opts.swapSides) });
     if (myGen !== gen) return null;
     const modeLower = String(parsed.mode || '').toLowerCase();
     const isZenith = modeLower === 'zenith' || modeLower === 'zenithex';
@@ -1296,7 +1607,7 @@ function createClipServer({ cacheDir, emit }) {
     });
     if (!(await hasPreparedClient(cacheDir))) {
       progress({ stage: 'First-time setup: downloading TETR.IO client...', progress: 0.02 });
-      await prepareClient({ cacheDir, replayPath: opts.replayPath, onProgress: progress });
+      await prepareClient({ cacheDir, replayPath: useBlank ? null : opts.replayPath, onProgress: progress });
     }
     await ensureFfmpeg(cacheDir, progress);
     const ffmpegPath = getFfmpegPath(cacheDir);
@@ -1311,7 +1622,7 @@ function createClipServer({ cacheDir, emit }) {
     });
     if (myGen !== gen) return null;
 
-    const s = { key, ses, parsed, isZenith, ffmpegPath, resolvedEncoder, cur: null, win: null, ipcRegistered: false };
+    const s = { key, ready: false, snapshotKey: null, ses, parsed, isZenith, ffmpegPath, resolvedEncoder, cur: null, win: null, ipcRegistered: false };
     session = s; // set before registering IPC handlers, so a failed start can still be cleaned up
     const ensureVideoProc = (cur, mode) => {
       if (cur.videoProc) return;
@@ -1366,6 +1677,7 @@ function createClipServer({ cacheDir, emit }) {
       return writeTo(s.cur.videoProc.stdin, buf);
     });
     ipcMain.handle('render:audio-chunk', (_ev, buf) => (s.cur ? writeTo(s.cur.audioStream, buf) : null));
+    ipcMain.handle('render:capture-page', createCapturePageHandler({ ses, width, height, isZenith }));
     s.ipcRegistered = true;
 
     s.win = new BrowserWindow({
@@ -1388,13 +1700,16 @@ function createClipServer({ cacheDir, emit }) {
     s.win.setMenuBarVisibility(false);
     progress({ stage: 'Starting TETR.IO engine...', progress: 0.05 });
     await s.win.loadURL('https://tetr.io/');
+    if (myGen !== gen || s.win.isDestroyed()) return null;
     await s.win.webContents.insertCSS(HIDE_REPLAY_UI_CSS);
     const runnerSource = await fsp.readFile(path.join(__dirname, 'injected', 'export-runner.js'), 'utf8');
+    if (myGen !== gen || s.win.isDestroyed()) return null;
     await s.win.webContents.executeJavaScript(`${runnerSource}\n;true;`);
+    s.ready = true;
     return s;
   };
 
-  const renderOne = async (msg, myGen) => {
+  const renderOne = async (msg, myGen, signal) => {
     const rawOpts = msg.options || {};
     const engineSettings = { ...(rawOpts.engineSettings || {}) };
     const id = msg.id;
@@ -1416,6 +1731,7 @@ function createClipServer({ cacheDir, emit }) {
       }
     }
     const s = session;
+    s.snapshotKey = null;
     const outputPath = path.resolve(msg.output);
     await fsp.mkdir(path.dirname(outputPath), { recursive: true });
     const workDir = await fsp.mkdtemp(path.join(path.dirname(outputPath), '.tetrio-clip-tmp-'));
@@ -1468,11 +1784,13 @@ function createClipServer({ cacheDir, emit }) {
           },
         })})`
       );
+      if (myGen !== gen) return null;
       if (cur.videoProc) {
         cur.videoProc.stdin.end();
         await cur.videoProcDone;
       }
       await new Promise((r) => cur.audioStream.end(r));
+      if (myGen !== gen) return null;
       progress({ stage: 'Saving preview...', progress: 0.95 });
       const hasAudio = (await fsp.stat(cur.rawAudioPath)).size > 0;
       const tmpOutput = path.join(workDir, 'clip.mp4');
@@ -1481,8 +1799,10 @@ function createClipServer({ cacheDir, emit }) {
           ? ['-y', '-i', cur.videoOnlyMkv, '-f', 'f32le', '-ar', String(result.sampleRate || 48000), '-ac', '2', '-i', cur.rawAudioPath,
             '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', tmpOutput]
           : ['-y', '-i', cur.videoOnlyMkv, '-c:v', 'copy', '-movflags', '+faststart', tmpOutput],
-        cacheDir
+        cacheDir,
+        signal
       );
+      if (myGen !== gen) return null;
       await fsp.rename(tmpOutput, outputPath);
       return outputPath;
     } finally {
@@ -1497,6 +1817,117 @@ function createClipServer({ cacheDir, emit }) {
     }
   };
 
+  const snapshotOne = async (msg, myGen) => {
+    const rawOpts = msg.options || {};
+    const engineSettings = { ...(rawOpts.engineSettings || {}) };
+    const id = msg.id;
+    const progress = (p) => emit({ type: 'clip-progress', id, stage: p.stage, progress: p.progress });
+    if (engineSettings.custombg) {
+      const resolvedBg = await resolveCustomMediaUrl(engineSettings.custombg, 'bg', cacheDir, progress);
+      engineSettings.custombg = resolvedBg.path;
+    }
+    if (myGen !== gen) return null;
+    const opts = { ...rawOpts, engineSettings };
+    const useBlank = Boolean(opts.blankBoard) || !opts.replayPath;
+    const blankMode = opts.blankMode === '1p' ? '1p' : '2p';
+    const key = JSON.stringify([
+      useBlank ? `__blank_${blankMode}__` : opts.replayPath,
+      opts.graphicsPreset || 'high',
+      opts.appearancePath || '',
+      useBlank ? false : Boolean(opts.swapSides),
+      String(opts.engineSettings?.custombg || ''),
+      opts.tetrioPlus || null,
+    ]);
+    const clip = msg.clip || {};
+    const reqRound = useBlank ? 1 : (Math.round(Number(clip.round)) || 1);
+    const reqStartSec = useBlank ? 0.6 : Math.max(0, Number(clip.startSec) || 0);
+    const showProf = useBlank ? false : Boolean(opts.showProfile);
+    const snapKey = JSON.stringify([key, reqRound, reqStartSec, showProf]);
+
+    // Ultra-fast live re-render when the engine is already frozen at this exact frame
+    if (session && session.key === key && session.snapshotKey === snapKey && session.win && !session.win.isDestroyed()) {
+      const fastSnap = await session.win.webContents.executeJavaScript(
+        `window.__updateLayoutSnapshot(${JSON.stringify({
+          hudLayout: opts.hudLayout || null,
+          showScoreboard: !session.parsed.singleplayer && opts.showScoreboard !== false,
+          showNowPlaying: Boolean(opts.showNowPlaying),
+          showProfile: showProf,
+          video: buildVideoOverrides(opts),
+        })})`
+      );
+      if (fastSnap && fastSnap.dataUrl) return fastSnap;
+    }
+
+    if (!session || session.key !== key) {
+      await closeSession();
+      const opened = await openSession({ ...opts, blankBoard: useBlank, blankMode }, key, progress, myGen);
+      if (!opened || myGen !== gen) {
+        await closeSession();
+        return null;
+      }
+    }
+    const s = session;
+    s.snapshotKey = null;
+    const parsed = s.parsed;
+    const round = parsed.singleplayer ? null : Math.max(1, Math.min(parsed.roundCount, reqRound));
+    const roundDur = Array.isArray(parsed.roundDurations) && round
+      ? Number(parsed.roundDurations[round - 1]) || parsed.estimatedSeconds || 20
+      : Number(parsed.estimatedSeconds) || 20;
+    const safeStart = useBlank
+      ? 0.6
+      : (reqStartSec > 0
+        ? Math.min(reqStartSec, Math.max(1.5, roundDur - 1.5))
+        : Math.min(8, Math.max(2.5, roundDur * 0.25)));
+    const replayJson = JSON.stringify({ ...parsed.replay, id: null, shortid: null });
+    s.cur = { progress, videoProc: null, videoProcDone: null, audioStream: null };
+    try {
+      const snap = await s.win.webContents.executeJavaScript(
+        `window.__clipAbort = false; window.__runReplayExport(${JSON.stringify({
+          replayJson,
+          singleplayer: parsed.singleplayer,
+          isZenith: s.isZenith,
+          width,
+          height,
+          fps,
+          maxSeconds: parsed.estimatedSeconds,
+          selectedRounds: round ? [round] : null,
+          showHeader: Boolean(opts.showHeader),
+          showScoreboard: !parsed.singleplayer && opts.showScoreboard !== false,
+          showWinnerScreen: false,
+          showResultScreen: false,
+          scoreboard: parsed.scoreboard,
+          players: parsed.players || [],
+          roundCount: parsed.roundCount,
+          hudLayout: opts.hudLayout || null,
+          bgOpacity: Number(opts.bgOpacity ?? 85),
+          bgmVolume: 0,
+          sfxVolume: 0,
+          countdown: false,
+          firstRoundCountdown: false,
+          showProfile: showProf,
+          showNowPlaying: Boolean(opts.showNowPlaying),
+          encoder: 'auto',
+          crf: 18,
+          clip: {
+            startSec: safeStart,
+            durSec: 0.2,
+            persistent: true,
+            snapshot: true,
+            blankBoard: useBlank,
+            video: buildVideoOverrides(opts),
+          },
+        })})`
+      );
+      if (snap && snap.dataUrl) {
+        s.snapshotKey = snapKey;
+        return snap;
+      }
+      throw new Error('Engine did not produce a layout preview frame.');
+    } finally {
+      s.cur = null;
+    }
+  };
+
   const drain = async () => {
     if (running) return;
     running = true;
@@ -1504,46 +1935,66 @@ function createClipServer({ cacheDir, emit }) {
       while (queued) {
         const msg = queued;
         queued = null;
-        let outputPath = null;
+        const isSnap = msg.cmd === 'snapshot';
+        let result = null;
         let failure = null;
         const myGen = gen;
-        for (let attempt = 0; attempt < 2 && !outputPath; attempt++) {
+        activeAbort = new AbortController();
+        activeKeyHint = msg.options?.replayPath || '';
+        for (let attempt = 0; attempt < 2 && !result; attempt++) {
           if (myGen !== gen) break;
           const reused = Boolean(session);
           try {
-            outputPath = await renderOne(msg, myGen);
-            if (!outputPath && myGen !== gen) break;
+            result = isSnap ? await snapshotOne(msg, myGen) : await renderOne(msg, myGen, activeAbort.signal);
+            if (!result && myGen !== gen) break;
           } catch (err) {
             failure = err;
-            await closeSession(); // start clean
+            const abortedCleanly = myGen !== gen && String(err?.message || '').includes('clip aborted') && session?.ready && queued?.options?.replayPath === activeKeyHint;
+            if (!abortedCleanly) {
+              await closeSession(); // start clean
+            }
             // a reused page can be left in a bad state: retry once in a fresh engine
             if (!reused || queued || myGen !== gen) break;
           }
         }
+        activeAbort = null;
+        activeKeyHint = null;
+        const errType = isSnap ? 'snapshot-error' : 'clip-error';
         if (myGen !== gen) {
-          emit({ type: 'clip-error', id: msg.id, message: 'superseded' });
-        } else if (outputPath) {
-          if (queued) emit({ type: 'clip-error', id: msg.id, message: 'superseded' });
-          else emit({ type: 'clip-done', id: msg.id, outputPath });
+          emit({ type: errType, id: msg.id, message: 'superseded' });
+        } else if (result) {
+          if (queued) emit({ type: errType, id: msg.id, message: 'superseded' });
+          else if (isSnap) emit({ type: 'snapshot-done', id: msg.id, snapshot: result });
+          else emit({ type: 'clip-done', id: msg.id, outputPath: result });
         } else {
-          emit({ type: 'clip-error', id: msg.id, message: queued ? 'superseded' : String(failure?.message || failure) });
+          emit({ type: errType, id: msg.id, message: queued ? 'superseded' : String(failure?.message || failure) });
         }
       }
     } finally {
+      activeAbort = null;
+      activeKeyHint = null;
       running = false;
     }
   };
 
   return {
     render(msg) {
-      if (queued) emit({ type: 'clip-error', id: queued.id, message: 'superseded' });
-      // the clip being rendered finishes first (stopping it halfway breaks TETR.IO's state); the newest one follows
-      queued = msg;
+      if (queued) emit({ type: queued.cmd === 'snapshot' ? 'snapshot-error' : 'clip-error', id: queued.id, message: 'superseded' });
+      // Immediately preempt any in-flight clip so the newly selected replay is prioritized instead of queuing up
+      queued = { ...msg, cmd: 'render' };
+      preemptRunning(msg);
+      drain();
+    },
+    snapshot(msg) {
+      if (queued) emit({ type: queued.cmd === 'snapshot' ? 'snapshot-error' : 'clip-error', id: queued.id, message: 'superseded' });
+      queued = { ...msg, cmd: 'snapshot' };
+      preemptRunning(msg);
       drain();
     },
     async close() {
       gen++;
       queued = null;
+      try { activeAbort?.abort(); } catch { }
       await closeSession();
     },
   };

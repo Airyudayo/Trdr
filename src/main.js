@@ -204,6 +204,7 @@ Options:
         return;
       }
       if (msg.cmd === 'render') server.render(msg);
+      else if (msg.cmd === 'snapshot') server.snapshot(msg);
       else if (msg.cmd === 'stop') finish();
     };
     const net = require('node:net');
@@ -489,7 +490,7 @@ function formatMs(ms) {
 async function fetchModeRecent(userId, mode, targetUser) {
   try {
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(userId)}/records/${encodeURIComponent(mode)}/recent`, {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.7'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.9.0'}` },
       signal: AbortSignal.timeout(12000),
     });
     if (!res.ok) return [];
@@ -715,7 +716,7 @@ app.whenReady().then(async () => {
     if (uname.length < 2 || uname.length > 32 || !/^[a-z0-9_-]+$/.test(uname)) {
       throw new Error('Invalid username.');
     }
-    const headers = { 'User-Agent': `Trdr/${pkg.version || '0.8.7'}` };
+    const headers = { 'User-Agent': `Trdr/${pkg.version || '0.9.0'}` };
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(uname)}`, {
       headers,
       signal: AbortSignal.timeout(12000),
@@ -760,7 +761,7 @@ app.whenReady().then(async () => {
     const uid = String(userId || '').trim();
     if (!uid) throw new Error('Missing user ID.');
     const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(uid)}`, {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.7'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.9.0'}` },
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error('Failed to fetch user.');
@@ -829,7 +830,13 @@ app.whenReady().then(async () => {
           clipWaiters.delete(obj.id);
           w.resolve(obj.outputPath);
         }
-      } else if (obj?.type === 'clip-error') {
+      } else if (obj?.type === 'snapshot-done') {
+        const w = clipWaiters.get(obj.id);
+        if (w) {
+          clipWaiters.delete(obj.id);
+          w.resolve(obj.snapshot);
+        }
+      } else if (obj?.type === 'clip-error' || obj?.type === 'snapshot-error') {
         const w = clipWaiters.get(obj.id);
         if (w) {
           clipWaiters.delete(obj.id);
@@ -872,6 +879,62 @@ app.whenReady().then(async () => {
     });
     if (!finalPath) return { superseded: true };
     return { url: pathToFileURL(finalPath).toString() };
+  });
+
+  ipcMain.handle('app:render-layout-preview', async (_ev, options) => {
+    if (currentRenderAbort) return { superseded: true };
+    const id = nextClipId++;
+    const parts = String(options?.clip || '1:0:1').split(':');
+    const clip = {
+      round: Number(parts[0]) || 1,
+      startSec: Number(parts[1]) || 0,
+      durSec: 0.2,
+    };
+    const snap = await new Promise((resolve, reject) => {
+      clipWaiters.set(id, { resolve, reject });
+      clipServer.snapshot({
+        id,
+        clip,
+        options: {
+          ...options,
+          replayPath: options?.replayPath || options?.input,
+        },
+      });
+    });
+    if (!snap) return { superseded: true };
+    return snap;
+  });
+
+  ipcMain.handle('app:get-layout-assets', async () => {
+    try {
+      const manifestRaw = await fsp.readFile(path.join(cacheDir, 'manifest.json'), 'utf8');
+      const entries = JSON.parse(manifestRaw)?.entries || {};
+      const findAsset = async (patterns, fallbackMime) => {
+        for (const pat of patterns) {
+          for (const [k, ent] of Object.entries(entries)) {
+            if (!ent?.hash || !k.startsWith('GET ')) continue;
+            const pathname = k.slice(4).split('?')[0];
+            if (pathname.endsWith(pat)) {
+              try {
+                const buf = await fsp.readFile(path.join(cacheDir, 'objects', ent.hash));
+                const mime = ent.type || fallbackMime;
+                return `data:${mime};base64,${buf.toString('base64')}`;
+              } catch { }
+            }
+          }
+        }
+        return null;
+      };
+      return {
+        hunFont: await findAsset(['/res/font/hun2.ttf', '/res/font/hun.ttf'], 'font/ttf'),
+        queuePng: await findAsset(['/res/skins/board/generic/queue.png'], 'image/png'),
+        gridPng: await findAsset(['/res/skins/board/generic/grid.png'], 'image/png'),
+        boardPng: await findAsset(['/res/skins/board/generic/board.png'], 'image/png'),
+        minoPng: await findAsset(['/res/skins/minos/tetrio.2x.png', '/res/skins/minos/tetrio.png'], 'image/png'),
+      };
+    } catch {
+      return {};
+    }
   });
 
   ipcMain.handle('app:stop-clip', async () => {
@@ -941,7 +1004,7 @@ app.whenReady().then(async () => {
     const ready = await hasPreparedClient(cacheDir);
     const current = await getCachedEngineVersion(cacheDir);
     const res = await net.fetch('https://tetr.io/', {
-      headers: { 'User-Agent': `Trdr/${pkg.version || '0.8.7'}` },
+      headers: { 'User-Agent': `Trdr/${pkg.version || '0.9.0'}` },
       signal: AbortSignal.timeout(10000),
     });
     if (!res.ok) throw new Error(`Failed to reach tetr.io (HTTP ${res.status})`);

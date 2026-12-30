@@ -395,8 +395,14 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
       'https://tetr.io/res/frosty2023-snowcaps.png',
       'https://tetr.io/res/zenith-mods/elf.png',
       'https://tetr.io/res/zenith-mods/elf-back.png',
+      'https://tetr.io/res/skins/board/generic/board.png?v=3',
+      'https://tetr.io/res/skins/board/generic/queue.png',
+      'https://tetr.io/res/skins/board/generic/grid.png',
       'https://tetr.io/res/skins/board/zenith/frosty/base.png',
+      'https://tetr.io/res/skins/board/frosty2023/board.png',
+      'https://tetr.io/res/skins/board/frosty2023/queue.png',
       'https://tetr.io/res/skins/board/frosty2023/grid.png',
+      'https://tetr.io/res/skins/minos/tetrio.png',
       'https://tetr.io/res/crystal.png',
       'https://tetr.io/res/noise.gif',
     ];
@@ -427,7 +433,7 @@ async function prepareClient({ cacheDir, replayPath = null, onProgress = () => {
       for (const [k, entry] of Object.entries(prevManifest?.entries || {})) {
         if (manifest.entries[k] || !entry?.hash) continue;
         if (k.includes('?hv=')) continue;
-        if (!/\/res\/(panelsoil|bgm|sfx|bg\/snowbgs)\//.test(k)) continue;
+        if (!/\/res\/(panelsoil|bgm|sfx|bg\/snowbgs|skins\/board)\//.test(k)) continue;
         const srcObj = path.join(absCache, 'objects', entry.hash);
         const dstObj = path.join(objectsDir, entry.hash);
         try {
@@ -556,6 +562,13 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
   let activeFetches = 0;
   const fetchQueue = [];
   const inflightFetches = new Map();
+  // Fast offline circuit-breaker: if tetr.io / ch.tetr.io times out or is unreachable,
+  // avoid stalling every uncached asset for tens of seconds during preview & render.
+  let netOfflineUntil = 0;
+  const isNetOffline = () => Date.now() < netOfflineUntil;
+  const markNetOffline = (ms = 30000) => {
+    netOfflineUntil = Math.max(netOfflineUntil, Date.now() + ms);
+  };
   function withFetchSlot(fn) {
     return new Promise((resolve, reject) => {
       const run = () => {
@@ -621,22 +634,25 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
     if (request.method === 'GET' && url.origin === 'https://tetr.io') {
       const resolveMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/resolve$/);
       if (resolveMatch) {
-        try {
-          const target = decodeURIComponent(resolveMatch[1]).toLowerCase();
-          const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(target)}`, {
-            bypassCustomProtocolHandlers: true,
-            signal: AbortSignal.timeout(4000),
-          });
-          const data = res.ok ? await res.json() : null;
-          if (data?.success && data?.data?._id) {
-            return new Response(JSON.stringify({ success: true, _id: data.data._id }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
+        if (!isNetOffline()) {
+          try {
+            const target = decodeURIComponent(resolveMatch[1]).toLowerCase();
+            const res = await net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(target)}`, {
+              bypassCustomProtocolHandlers: true,
+              signal: AbortSignal.timeout(3000),
             });
+            const data = res.ok ? await res.json() : null;
+            if (data?.success && data?.data?._id) {
+              return new Response(JSON.stringify({ success: true, _id: data.data._id }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            console.error('[client-cache] resolve failed:', res.status, target);
+          } catch (err) {
+            markNetOffline();
+            console.warn('[client-cache] resolve offline/timeout:', err?.name || err?.message || err);
           }
-          console.error('[client-cache] resolve failed:', res.status, target);
-        } catch (err) {
-          console.error('[client-cache] resolve error:', err);
         }
         return new Response(JSON.stringify({ success: false, error: 'User not found' }), {
           status: 404,
@@ -646,53 +662,56 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
 
       const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)$/);
       if (userMatch) {
-        try {
-          const target = decodeURIComponent(userMatch[1]).toLowerCase();
-          const [uRes, sRes] = await Promise.all([
-            net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(target)}`, {
-              bypassCustomProtocolHandlers: true,
-              signal: AbortSignal.timeout(4000),
-            }),
-            net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(target)}/summaries`, {
-              bypassCustomProtocolHandlers: true,
-              signal: AbortSignal.timeout(4000),
-            }),
-          ]);
-          const uJson = uRes.ok ? await uRes.json() : null;
-          const sJson = sRes.ok ? await sRes.json() : null;
-          if (uJson?.success && uJson?.data) {
-            const u = uJson.data;
-            const s = sJson?.success && sJson?.data ? sJson.data : {};
-            const achList = Array.isArray(s.achievements) ? s.achievements : [];
-            const featuredAchievements = Array.isArray(u.achievements)
-              ? u.achievements
-                .map((item) => (typeof item === 'number' ? achList.find((a) => a.k === item) : item))
-                .filter(Boolean)
-              : [];
-            const payload = {
-              success: true,
-              user: {
-                ...u,
-                achievements: featuredAchievements,
-                friendCount: u.friend_count || 0,
-                oldusernames: u.oldusernames || [],
-                league: s.league || null,
-                records: {
-                  '40l': s['40l'] || null,
-                  blitz: s.blitz || null,
-                  zenith: s.zenith || null,
-                  zenithex: s.zenithex || null,
+        if (!isNetOffline()) {
+          try {
+            const target = decodeURIComponent(userMatch[1]).toLowerCase();
+            const [uRes, sRes] = await Promise.all([
+              net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(target)}`, {
+                bypassCustomProtocolHandlers: true,
+                signal: AbortSignal.timeout(3000),
+              }),
+              net.fetch(`https://ch.tetr.io/api/users/${encodeURIComponent(target)}/summaries`, {
+                bypassCustomProtocolHandlers: true,
+                signal: AbortSignal.timeout(3000),
+              }),
+            ]);
+            const uJson = uRes.ok ? await uRes.json() : null;
+            const sJson = sRes.ok ? await sRes.json() : null;
+            if (uJson?.success && uJson?.data) {
+              const u = uJson.data;
+              const s = sJson?.success && sJson?.data ? sJson.data : {};
+              const achList = Array.isArray(s.achievements) ? s.achievements : [];
+              const featuredAchievements = Array.isArray(u.achievements)
+                ? u.achievements
+                  .map((item) => (typeof item === 'number' ? achList.find((a) => a.k === item) : item))
+                  .filter(Boolean)
+                : [];
+              const payload = {
+                success: true,
+                user: {
+                  ...u,
+                  achievements: featuredAchievements,
+                  friendCount: u.friend_count || 0,
+                  oldusernames: u.oldusernames || [],
+                  league: s.league || null,
+                  records: {
+                    '40l': s['40l'] || null,
+                    blitz: s.blitz || null,
+                    zenith: s.zenith || null,
+                    zenithex: s.zenithex || null,
+                  },
                 },
-              },
-            };
-            return new Response(JSON.stringify(payload), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            });
+              };
+              return new Response(JSON.stringify(payload), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              });
+            }
+            console.error('[client-cache] user failed:', uRes.status, sRes.status, target);
+          } catch (err) {
+            markNetOffline();
+            console.warn('[client-cache] user offline/timeout:', err?.name || err?.message || err);
           }
-          console.error('[client-cache] user failed:', uRes.status, sRes.status, target);
-        } catch (err) {
-          console.error('[client-cache] user error:', err);
         }
         return new Response(JSON.stringify({ success: false, error: 'User not found' }), {
           status: 404,
@@ -701,12 +720,14 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
       }
 
       if (url.pathname.startsWith('/user-content/')) {
+        if (isNetOffline()) return new Response('', { status: 404 });
         try {
           return await net.fetch(url.href, {
             bypassCustomProtocolHandlers: true,
-            signal: AbortSignal.timeout(3500),
+            signal: AbortSignal.timeout(3000),
           });
         } catch {
+          markNetOffline();
           return new Response('', { status: 404 });
         }
       }
@@ -714,47 +735,48 @@ async function installOfflineClientProtocol(ses, cacheDir, { appearance = null, 
 
     const key = `${request.method} ${url.href}`;
     let entry = entries.get(key) || byPath.get(`${request.method} ${url.origin}${url.pathname}`);
-    if (!entry && request.method === 'GET') {
+    if (!entry && request.method === 'GET' && !isNetOffline()) {
       const fetchKey = url.href;
       if (!inflightFetches.has(fetchKey)) {
         inflightFetches.set(
           fetchKey,
           withFetchSlot(async () => {
+            if (isNetOffline()) return null;
             const { net } = require('electron');
-            const timeoutMs = url.pathname.startsWith('/api/') ? 3000 : 30000;
-            const maxAttempts = url.pathname.startsWith('/api/') ? 1 : 3;
-            for (let attempt = 0; attempt < maxAttempts; attempt++) {
-              try {
-                const res = await net.fetch(url.href, {
-                  bypassCustomProtocolHandlers: true,
-                  signal: AbortSignal.timeout(timeoutMs),
-                });
-                if (res.status === 200) {
-                  const buf = Buffer.from(await res.arrayBuffer());
-                  const hash = sha256(buf);
-                  await fs.writeFile(path.join(cacheDir, 'objects', hash), buf);
-                  const type = res.headers.get('content-type') || 'application/octet-stream';
-                  const cachedEntry = { hash, status: 200, type };
-                  entries.set(key, cachedEntry);
-                  byPath.set(`${request.method} ${url.origin}${url.pathname}`, cachedEntry);
-                  bodyCache.set(hash, buf);
-                  manifest.entries[key] = cachedEntry;
-                  scheduleManifestWrite();
-                  return cachedEntry;
-                }
-                if (res.status !== 429 && res.status < 500) return null;
-              } catch { }
-              if (attempt + 1 < maxAttempts) {
-                await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+            const timeoutMs = url.pathname.startsWith('/api/') ? 2500 : 5000;
+            try {
+              const res = await net.fetch(url.href, {
+                bypassCustomProtocolHandlers: true,
+                signal: AbortSignal.timeout(timeoutMs),
+              });
+              if (res.status === 200) {
+                const buf = Buffer.from(await res.arrayBuffer());
+                const hash = sha256(buf);
+                await fs.writeFile(path.join(cacheDir, 'objects', hash), buf);
+                const type = res.headers.get('content-type') || 'application/octet-stream';
+                const cachedEntry = { hash, status: 200, type };
+                entries.set(key, cachedEntry);
+                byPath.set(`${request.method} ${url.origin}${url.pathname}`, cachedEntry);
+                bodyCache.set(hash, buf);
+                manifest.entries[key] = cachedEntry;
+                scheduleManifestWrite();
+                return cachedEntry;
               }
+              return null;
+            } catch {
+              markNetOffline();
+              return null;
             }
-            return null;
           }).finally(() => {
             inflightFetches.delete(fetchKey);
           })
         );
       }
       entry = await inflightFetches.get(fetchKey);
+    }
+    if (!entry && request.method === 'GET' && /^\/res\/skins\/board\/frosty2023\/(board|queue|grid)\.png$/i.test(url.pathname)) {
+      const fallbackName = url.pathname.split('/').pop().toLowerCase();
+      entry = byPath.get(`GET https://tetr.io/res/skins/board/generic/${fallbackName}`) || null;
     }
     if (!entry) {
       return new Response('', { status: 404 });

@@ -427,8 +427,15 @@ window.__runReplayExport = async function ({
     return false;
   };
 
-  const usingWebCodecs = await initWebCodecs();
-  bridge.notifyEncoderMode?.(usingWebCodecs ? 'webcodecs' : 'ffmpeg-pipe');
+  // Reset any previous frozen layout snapshot context before starting a new export/clip/snapshot
+  window.__layoutSnapCtx = null;
+  let activeHudLayout = hudLayout;
+  let activeShowScoreboard = showScoreboard;
+  let activeShowNowPlaying = showNowPlaying;
+  let activeShowProfile = showProfile;
+
+  const usingWebCodecs = clip?.snapshot ? false : await initWebCodecs();
+  if (!clip?.snapshot) bridge.notifyEncoderMode?.(usingWebCodecs ? 'webcodecs' : 'ffmpeg-pipe');
 
   const boardShiftX = !singleplayer ? -Math.round(width * 0.0018) : 0;
   const boardShiftY = !singleplayer ? Math.round(height * 0.0435) : 0;
@@ -459,11 +466,430 @@ window.__runReplayExport = async function ({
       });
     }
   };
+  const COUNTER_SLOT_TO_KEY = {
+    pieces: 'pps',
+    pieces_duo: 'pps',
+    stopwatch: 'time',
+    timer: 'time',
+    attack: 'attack',
+    attack_duo: 'attack',
+    vs: 'vs',
+    lines: 'lines',
+    score: 'score',
+    spp: 'score',
+    finesse: 'finesse',
+    finesse_l: 'finesse',
+    level: 'level',
+    keys: 'inputs',
+    garbage: 'other',
+    kills: 'other',
+    kills_duo: 'other',
+    allclears: 'other',
+    hold: 'other',
+    placement: 'other',
+  };
+
+  const getLiveBoards = () => {
+    const reg = window.__trdrBoards;
+    if (!reg || !reg.size) return [];
+    const live = [];
+    for (const b of reg) {
+      if (!b || !b.H || !b.H.holder || b.H.holder.destroyed || b.S?.destroyed) {
+        reg.delete(b);
+        continue;
+      }
+      if (b.H.board && b.H.board !== b) {
+        reg.delete(b);
+        continue;
+      }
+      if (b.IsFullMode && !b.IsFullMode()) continue;
+      if (!b.H.holder.parent || !b.H.holder.visible || b.H.holder.worldVisible === false) continue;
+      live.push(b);
+    }
+    return live;
+  };
+
+  const getBoardUnitScale = (b) => {
+    for (let s = 1; s <= 5; s++) {
+      const c = b.elements?.get?.(`counter${s}`);
+      if (c?.text_title && c?.text_value) {
+        const ty = c.text_title.__trdrBaseY ?? c.text_title.y;
+        const vy = c.text_value.__trdrBaseY ?? c.text_value.y;
+        const diff = Math.abs(vy - ty);
+        if (diff > 5) return Math.max(0.5, Math.min(4, diff / 23));
+      }
+    }
+    return height > 1080 ? 2 : 1;
+  };
+
+  const getElCfg = (els, key) => {
+    const raw = els && typeof els === 'object' ? els[key] : null;
+    if (!raw || typeof raw !== 'object') return null;
+    const visible = raw.visible !== false;
+    const dx = Number(raw.dx) || 0;
+    const dy = Number(raw.dy) || 0;
+    const scale = Math.max(0.4, Math.min(2.0, Number(raw.scale) || 1));
+    const opRaw = Number(raw.opacity);
+    const opacity = Number.isFinite(opRaw) ? Math.max(0, Math.min(1, opRaw)) : 1;
+    const isDefault = visible && dx === 0 && dy === 0 && Math.abs(scale - 1) < 1e-4 && Math.abs(opacity - 1) < 1e-4;
+    return { visible, dx, dy, scale, opacity, isDefault };
+  };
+
+  const applyStaticNodes = (nodes, anchorNode, cfg, unitScale) => {
+    const valid = nodes.filter((n) => n && !n.destroyed);
+    if (!valid.length) return;
+    const touched = valid.some((n) => n.__trdrElTouched);
+    if (!cfg || cfg.isDefault) {
+      if (!touched) return;
+      for (const n of valid) {
+        if (!n.__trdrElTouched) continue;
+        n.x = n.__trdrBaseX;
+        n.y = n.__trdrBaseY;
+        n.scale?.set?.(n.__trdrBaseSX, n.__trdrBaseSY);
+        n.visible = n.__trdrBaseVisible;
+        n.alpha = n.__trdrBaseAlpha;
+        n.__trdrElTouched = false;
+      }
+      return;
+    }
+    for (const n of valid) {
+      if (!n.__trdrElTouched) {
+        n.__trdrBaseX = n.x;
+        n.__trdrBaseY = n.y;
+        n.__trdrBaseSX = n.scale ? n.scale.x : 1;
+        n.__trdrBaseSY = n.scale ? n.scale.y : 1;
+        n.__trdrBaseVisible = n.visible !== false;
+        n.__trdrBaseAlpha = typeof n.alpha === 'number' ? n.alpha : 1;
+        n.__trdrElTouched = true;
+      }
+    }
+    const anc = anchorNode && !anchorNode.destroyed && anchorNode.__trdrElTouched ? anchorNode : valid[0];
+    const ax = anc.__trdrBaseX;
+    const ay = anc.__trdrBaseY;
+    const ox = cfg.dx * unitScale;
+    const oy = cfg.dy * unitScale;
+    const sc = cfg.scale;
+    for (const n of valid) {
+      n.x = ax + ox + (n.__trdrBaseX - ax) * sc;
+      n.y = ay + oy + (n.__trdrBaseY - ay) * sc;
+      n.scale?.set?.(n.__trdrBaseSX * sc, n.__trdrBaseSY * sc);
+      n.visible = cfg.visible ? n.__trdrBaseVisible : false;
+      n.alpha = cfg.visible ? n.__trdrBaseAlpha * cfg.opacity : 0;
+    }
+  };
+
+  const applyAnimatedNode = (n, cfg, unitScale) => {
+    if (!n || n.destroyed) return;
+    const prevDx = n.__trdrDynDx || 0;
+    const prevDy = n.__trdrDynDy || 0;
+    const prevSc = n.__trdrDynSc || 1;
+    const prevOp = n.__trdrDynOp ?? 1;
+    const hasPrev = prevDx !== 0 || prevDy !== 0 || prevSc !== 1 || prevOp !== 1 || n.__trdrDynHidden;
+    if (!cfg || cfg.isDefault) {
+      if (!hasPrev) return;
+      n.x -= prevDx;
+      n.y -= prevDy;
+      if (n.scale && prevSc !== 1 && prevSc > 1e-4) {
+        n.scale.set(n.scale.x / prevSc, n.scale.y / prevSc);
+      }
+      if (n.__trdrDynHidden) {
+        n.visible = true;
+        n.__trdrDynHidden = false;
+      }
+      if (prevOp !== 1 && prevOp > 1e-4) {
+        n.alpha = Math.min(1, n.alpha / prevOp);
+      }
+      n.__trdrDynDx = 0;
+      n.__trdrDynDy = 0;
+      n.__trdrDynSc = 1;
+      n.__trdrDynOp = 1;
+      return;
+    }
+    const nextDx = cfg.dx * unitScale;
+    const nextDy = cfg.dy * unitScale;
+    const nextSc = cfg.scale;
+    const nextOp = cfg.visible ? cfg.opacity : 0;
+    n.x = n.x - prevDx + nextDx;
+    n.y = n.y - prevDy + nextDy;
+    if (n.scale && prevSc > 1e-4 && nextSc !== prevSc) {
+      const ratio = nextSc / prevSc;
+      n.scale.set(n.scale.x * ratio, n.scale.y * ratio);
+    }
+    if (!cfg.visible) {
+      if (n.visible) n.__trdrDynHidden = true;
+      n.visible = false;
+    } else if (n.__trdrDynHidden) {
+      n.visible = true;
+      n.__trdrDynHidden = false;
+    }
+    if (nextOp !== prevOp) {
+      const baseAlpha = prevOp > 1e-4 ? Math.min(1, n.alpha / prevOp) : 1;
+      n.alpha = baseAlpha * nextOp;
+    }
+    n.__trdrDynDx = nextDx;
+    n.__trdrDynDy = nextDy;
+    n.__trdrDynSc = nextSc;
+    n.__trdrDynOp = nextOp;
+  };
+
+  const applyBoardElementsLayout = (hud) => {
+    const elsShared = hud?.elements;
+    const elsP1 = hud?.elementsP1;
+    const elsP2 = hud?.elementsP2;
+    const rawBoards = getLiveBoards();
+    if (!rawBoards.length) return;
+    // Sort left-to-right so index 0 is always P1 (left) and index 1 is always P2 (right)
+    const boards = [...rawBoards].sort((a, b) => {
+      const ax = (a.H?.holder?.x ?? 0) - (a.H?.holder?.__trdrBoardPrevDx || 0);
+      const bx = (b.H?.holder?.x ?? 0) - (b.H?.holder?.__trdrBoardPrevDx || 0);
+      return ax - bx;
+    });
+
+    const resolveCfg = (bIdx, key, fallbackKey = null) => {
+      const perBoard = bIdx === 0 ? elsP1 : elsP2;
+      const pick = (k) => {
+        if (!k) return null;
+        if (perBoard && Object.prototype.hasOwnProperty.call(perBoard, k)) return getElCfg(perBoard, k);
+        if (elsShared && Object.prototype.hasOwnProperty.call(elsShared, k)) return getElCfg(elsShared, k);
+        return null;
+      };
+      return pick(key) || (fallbackKey ? pick(fallbackKey) : null);
+    };
+
+    const hScale = height / 1080;
+    const b1Dx = (Number(hud?.board?.dx) || 0) * hScale;
+    const b1Dy = (Number(hud?.board?.dy) || 0) * hScale;
+    const b1Sc = Math.max(0.5, Math.min(1.5, Number(hud?.board?.scale) || 1));
+    const hasB2 = !singleplayer && hud?.board2 && typeof hud.board2 === 'object';
+    const b2Dx = hasB2 ? (Number(hud.board2.dx) || 0) * hScale : b1Dx;
+    const b2Dy = hasB2 ? (Number(hud.board2.dy) || 0) * hScale : b1Dy;
+    const b2Sc = hasB2 ? Math.max(0.5, Math.min(1.5, Number(hud.board2.scale) || 1)) : b1Sc;
+    // Base stage shift uses P1 (shared) offset; any P2 delta or per-board scale is applied on holder directly
+    const baseStageDx = b1Dx;
+    const baseStageDy = b1Dy;
+
+    boards.forEach((b, bIdx) => {
+      // 0. Per-board independent offset & scale on holder (delta-safe with TETR.IO bounce/shake)
+      const holder = b.H?.holder;
+      if (holder && !holder.destroyed) {
+        const parentScale = Math.abs(holder.parent?.worldTransform?.a || 1) || 1;
+        const targetDx = ((bIdx === 1 ? b2Dx : b1Dx) - baseStageDx) / parentScale;
+        const targetDy = ((bIdx === 1 ? b2Dy : b1Dy) - baseStageDy) / parentScale;
+        const targetSc = bIdx === 1 ? b2Sc : b1Sc;
+        const prevDx = holder.__trdrBoardPrevDx || 0;
+        const prevDy = holder.__trdrBoardPrevDy || 0;
+        const prevSc = holder.__trdrBoardPrevSc || 1;
+        if (targetDx !== 0 || targetDy !== 0 || targetSc !== 1 || prevDx !== 0 || prevDy !== 0 || prevSc !== 1) {
+          holder.x = holder.x - prevDx + targetDx;
+          holder.y = holder.y - prevDy + targetDy;
+          if (holder.scale && prevSc > 1e-4 && targetSc !== prevSc) {
+            const ratio = targetSc / prevSc;
+            holder.scale.set(holder.scale.x * ratio, holder.scale.y * ratio);
+          }
+          holder.__trdrBoardPrevDx = targetDx;
+          holder.__trdrBoardPrevDy = targetDy;
+          holder.__trdrBoardPrevSc = targetSc;
+        }
+      }
+
+      const u = getBoardUnitScale(b);
+      const opts = b.S?.setoptions || {};
+      // 1. Counters (counter1..5 mapped semantically via slot_counter1..5)
+      for (let slot = 1; slot <= 5; slot++) {
+        const el = b.elements?.get?.(`counter${slot}`);
+        if (!el) continue;
+        const slotType = String(opts[`slot_counter${slot}`] || '');
+        const key = COUNTER_SLOT_TO_KEY[slotType] || `counter${slot}`;
+        const cfg = resolveCfg(bIdx, key);
+        applyStaticNodes([el.text_title, el.text_value, el.text_subtitle], el.text_title, cfg, u);
+      }
+      // 2. Hold box (+ held piece inside nsp)
+      const holdEl = b.elements?.get?.('hold');
+      if (holdEl) {
+        applyStaticNodes([holdEl.nspbg, holdEl.nsp], holdEl.nsp, resolveCfg(bIdx, 'hold'), u);
+      }
+      // 3. Next queue (+ preview pieces inside nsp)
+      const nextEl = b.elements?.get?.('next');
+      if (nextEl) {
+        applyStaticNodes([nextEl.nspbg, nextEl.nsp], nextEl.nsp, resolveCfg(bIdx, 'next'), u);
+      }
+      // 4. Username nameplate under board
+      const userEl = b.elements?.get?.('username');
+      if (userEl) {
+        applyStaticNodes([userEl.bg, userEl.fg, userEl.text], userEl.bg, resolveCfg(bIdx, 'username'), u);
+      }
+      // 5. Replay ribbon tag
+      const repEl = b.elements?.get?.('replaytag');
+      if (repEl?.spr) {
+        applyStaticNodes([repEl.spr], repEl.spr, resolveCfg(bIdx, 'replayTag'), u);
+      }
+      // 6. Garbage Bar (bar1) & Progress Bar (bar2) separately (with legacy 'bars' fallback)
+      const bar1 = b.elements?.get?.('bar1');
+      if (bar1?.nsp) applyStaticNodes([bar1.nsp], bar1.nsp, resolveCfg(bIdx, 'garbageBar', 'bars'), u);
+      const bar2 = b.elements?.get?.('bar2');
+      if (bar2?.nsp) applyStaticNodes([bar2.nsp], bar2.nsp, resolveCfg(bIdx, 'progressBar', 'bars'), u);
+      // 7. B2B badge (animated dynamically)
+      const b2bCfg = resolveCfg(bIdx, 'b2b');
+      const b2bEl = b.elements?.get?.('b2b');
+      if (b2bEl) {
+        applyAnimatedNode(b2bEl.text, b2bCfg, u);
+        applyAnimatedNode(b2bEl.spr, b2bCfg, u);
+      }
+      // 8. Individual Action Text callouts: tspin, clear, combo, also (with legacy 'actionText' fallback)
+      for (const fxName of ['tspin', 'clear', 'combo', 'also']) {
+        const fx = b.effects?.get?.(fxName);
+        if (fx?.text) applyAnimatedNode(fx.text, resolveCfg(bIdx, fxName, 'actionText'), u);
+      }
+    });
+  };
+
+  const collectLayoutElementBounds = () => {
+    const boards = getLiveBoards();
+    const activeSet = new Set();
+    const bounds = {};
+    const inspectorBoxes = [];
+    if (!boards.length) return { activeElements: [], elementBounds: {}, inspectorBoxes: [] };
+
+    const sx = 1920 / Math.max(1, width);
+    const sy = 1080 / Math.max(1, height);
+    const unionBounds = (nodes) => {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      let refParent = null;
+      for (const n of nodes) {
+        if (!n || n.destroyed || !n.visible) continue;
+        try {
+          const r = n.getBounds();
+          if (!r || !(r.width > 0 || r.height > 0)) continue;
+          if (r.x < minX) minX = r.x;
+          if (r.y < minY) minY = r.y;
+          if (r.x + r.width > maxX) maxX = r.x + r.width;
+          if (r.y + r.height > maxY) maxY = r.y + r.height;
+          if (!refParent && n.parent) refParent = n.parent;
+        } catch { }
+      }
+      if (!Number.isFinite(minX)) return null;
+      const worldScale = Math.abs(refParent?.worldTransform?.a || 1);
+      return {
+        x: minX * sx,
+        y: minY * sy,
+        w: Math.max(20, (maxX - minX) * sx),
+        h: Math.max(18, (maxY - minY) * sy),
+        worldScaleX: worldScale * sx,
+        worldScaleY: Math.abs(refParent?.worldTransform?.d || worldScale) * sy,
+      };
+    };
+
+    // Sort boards left-to-right
+    const sorted = [...boards].sort((a, b) => {
+      const ax = a.H?.holder?.getBounds?.()?.x ?? 0;
+      const bx = b.H?.holder?.getBounds?.()?.x ?? 0;
+      return ax - bx;
+    });
+
+    const allHolders = sorted.map((b) => b.H?.holder).filter(Boolean);
+    const boardBox = unionBounds(allHolders);
+    if (boardBox) {
+      bounds.board = {
+        cx: boardBox.x + boardBox.w / 2,
+        cy: boardBox.y + boardBox.h / 2,
+        w: boardBox.w,
+        h: boardBox.h,
+      };
+    }
+
+    sorted.forEach((b, bIdx) => {
+      const u = getBoardUnitScale(b);
+      const opts = b.S?.setoptions || {};
+      const addBox = (key, nodes, tag, category, recordPrimary = true) => {
+        if (key !== 'board' && key !== 'board2') activeSet.add(key);
+        const box = unionBounds(nodes);
+        if (!box) return;
+        const dxPer1080 = box.worldScaleX > 0.01 ? 1 / (box.worldScaleX * u) : 1;
+        const dyPer1080 = box.worldScaleY > 0.01 ? 1 / (box.worldScaleY * u) : 1;
+        const entry = {
+          id: `b${bIdx}:${key}:${tag}`,
+          boardIndex: bIdx,
+          key,
+          tag,
+          category,
+          x: Math.round(box.x),
+          y: Math.round(box.y),
+          w: Math.round(box.w),
+          h: Math.round(box.h),
+          cx: box.x + box.w / 2,
+          cy: box.y + box.h / 2,
+          dxPer1080,
+          dyPer1080,
+        };
+        inspectorBoxes.push(entry);
+        if (recordPrimary && bIdx === 0 && !bounds[key]) {
+          bounds[key] = entry;
+        }
+      };
+
+      // Well / playfield border (P1 = 'board', P2 = 'board2')
+      const bgEl = b.elements?.get?.('background');
+      const gridEl = b.elements?.get?.('grid');
+      const borderEl = b.elements?.get?.('border');
+      const wellNodes = [bgEl?.bg, bgEl?.nsp, gridEl?.grid, gridEl?.sprite, borderEl?.nsp, borderEl?.border].filter(Boolean);
+      if (wellNodes.length) {
+        addBox(bIdx === 1 ? 'board2' : 'board', wellNodes, `board[${bIdx}].well`, 'board', false);
+      }
+
+      // Counters (counter1..5)
+      for (let slot = 1; slot <= 5; slot++) {
+        const el = b.elements?.get?.(`counter${slot}`);
+        if (!el || (!el.text_title && !el.text_value)) continue;
+        const slotType = String(opts[`slot_counter${slot}`] || '');
+        const key = COUNTER_SLOT_TO_KEY[slotType] || `counter${slot}`;
+        addBox(key, [el.text_title, el.text_value, el.text_subtitle], `board[${bIdx}].${key}`, 'hud');
+      }
+
+      // Hold & Next
+      const holdEl = b.elements?.get?.('hold');
+      if (holdEl?.nsp) addBox('hold', [holdEl.nspbg, holdEl.nsp], `board[${bIdx}].hold`, 'pieces');
+      const nextEl = b.elements?.get?.('next');
+      if (nextEl?.nsp) addBox('next', [nextEl.nspbg, nextEl.nsp], `board[${bIdx}].next`, 'pieces');
+
+      // Username & Replay tag
+      const userEl = b.elements?.get?.('username');
+      if (userEl?.bg || userEl?.text) addBox('username', [userEl.bg, userEl.text], `board[${bIdx}].username`, 'hud');
+      const repEl = b.elements?.get?.('replaytag');
+      if (repEl?.spr) addBox('replayTag', [repEl.spr], `board[${bIdx}].replaytag`, 'hud');
+
+      // Separate Bars
+      const bar1 = b.elements?.get?.('bar1');
+      if (bar1?.nsp) addBox('garbageBar', [bar1.nsp], `board[${bIdx}].garbagebar`, 'bars');
+      const bar2 = b.elements?.get?.('bar2');
+      if (bar2?.nsp) addBox('progressBar', [bar2.nsp], `board[${bIdx}].progressbar`, 'bars');
+
+      // Separate Callouts: b2b, tspin, clear, combo, also
+      const b2bEl = b.elements?.get?.('b2b');
+      if (b2bEl?.text || b2bEl?.spr) {
+        addBox('b2b', [b2bEl.text, b2bEl.spr], `board[${bIdx}].callout.b2b`, 'callouts');
+      }
+      for (const fxName of ['tspin', 'clear', 'combo', 'also']) {
+        const fx = b.effects?.get?.(fxName);
+        if (fx?.text) {
+          addBox(fxName, [fx.text], `board[${bIdx}].callout.${fxName}`, 'callouts');
+        }
+      }
+      activeSet.add('b2b');
+      activeSet.add('tspin');
+      activeSet.add('clear');
+      activeSet.add('combo');
+      activeSet.add('also');
+    });
+
+    return { activeElements: [...activeSet], elementBounds: bounds, inspectorBoxes };
+  };
+
   const centerGameplayStage = () => {
     try { if (!singleplayer) keepBoardOrder(); } catch { }
+    try { applyBoardElementsLayout(activeHudLayout); } catch { }
     const hScale = height / 1080;
-    const boardDxPx = Math.round((Number(hudLayout?.board?.dx) || 0) * hScale);
-    const boardDyPx = Math.round((Number(hudLayout?.board?.dy) || 0) * hScale);
+    const boardDxPx = Math.round((Number(activeHudLayout?.board?.dx) || 0) * hScale);
+    const boardDyPx = Math.round((Number(activeHudLayout?.board?.dy) || 0) * hScale);
     const hasHud = boardDxPx !== 0 || boardDyPx !== 0;
     if (!boardShiftX && !boardShiftY && !hasHud && !window.__trdrHudApplied) return;
     if (!native.app?.stage?.children) return;
@@ -578,9 +1004,9 @@ window.__runReplayExport = async function ({
   const drawMatchScoreboard = ({ s1, s2, flashSide = 0, flashElapsedSec = 999, offsetY = 0, alpha = 1 }) => {
     if (alpha <= 0.005) return;
     const hk = height / 1080;
-    const sbDx = (Number(hudLayout?.scoreboard?.dx) || 0) * hk;
-    const sbDy = (Number(hudLayout?.scoreboard?.dy) || 0) * hk;
-    const sbScale = Math.max(0.5, Math.min(1.5, Number(hudLayout?.scoreboard?.scale) || 1));
+    const sbDx = (Number(activeHudLayout?.scoreboard?.dx) || 0) * hk;
+    const sbDy = (Number(activeHudLayout?.scoreboard?.dy) || 0) * hk;
+    const sbScale = Math.max(0.5, Math.min(1.5, Number(activeHudLayout?.scoreboard?.scale) || 1));
     const k = 1.00 * hk * sbScale; // Game+ scale
     const cx = width / 2 + sbDx;
     const top = 16 * hk + offsetY + sbDy; // #referee top: 1em
@@ -775,85 +1201,87 @@ window.__runReplayExport = async function ({
     return (tr.artist ? `${tr.artist} - ${titleText}` : titleText).toUpperCase();
   };
 
-  const drawNowPlayingToast = () => {
-    if (!showNowPlaying) return;
-    if (!(Number(bgmVolume) > 0)) return;
-    if (document.body?.dataset?.graphics === 'minimal') return;
+  const drawNowPlayingToast = (forceSnapshot = false) => {
+    if (!forceSnapshot && !showNowPlaying) return;
+    if (!forceSnapshot && !(Number(bgmVolume) > 0)) return;
+    if (!forceSnapshot && document.body?.dataset?.graphics === 'minimal') return;
     const nowSec = window.__timeline.seconds;
-    const customBgmPath = String(native.settings?.video?.custombgm || '').trim();
-    const qpSel = isZenith && bgmMode === 'custom' && qpHasCustomBgm && customBgmStartFrame !== null && customBgmEndFrame === null
-      ? resolveQpFloorSelection(qpActiveFloor, qpLastFloorTrack)
-      : null;
-    const usingCustomBgm = isZenith
-      ? Boolean(qpSel)
-      : (bgmMode === 'custom' && Boolean(customBgmPath) && customBgmStartFrame !== null && customBgmEndFrame === null);
+    if (!forceSnapshot) {
+      const customBgmPath = String(native.settings?.video?.custombgm || '').trim();
+      const qpSel = isZenith && bgmMode === 'custom' && qpHasCustomBgm && customBgmStartFrame !== null && customBgmEndFrame === null
+        ? resolveQpFloorSelection(qpActiveFloor, qpLastFloorTrack)
+        : null;
+      const usingCustomBgm = isZenith
+        ? Boolean(qpSel)
+        : (bgmMode === 'custom' && Boolean(customBgmPath) && customBgmStartFrame !== null && customBgmEndFrame === null);
 
-    if (usingCustomBgm) {
-      if (isZenith && qpSel?.kind === 'floor') {
-        const key = `__custom_floor__:${qpSel.track.floor}`;
-        if (npState.track !== key) {
-          npState = {
-            track: key,
-            trackIdx: qpSel.track.floor,
-            text: formatCustomTrackLine(qpSel.track),
-            jpText: '',
-            active: true,
-            showStartSec: nowSec,
-            fadeStartSec: nowSec + 5,
-            customShown: true,
-          };
-        }
-      } else if (Array.isArray(customBgmTracks) && customBgmTracks.length > 0) {
-        const totalCycleSec = customBgmTracks.reduce((s, tr) => s + tr.duration, 0);
-        const startF = isZenith && qpPlaylistStartFrame !== null ? qpPlaylistStartFrame : customBgmStartFrame;
-        const elapsed = Math.max(0, (encodedCount - startF) / fps);
-        const pos = totalCycleSec > 0 ? (elapsed % totalCycleSec) : 0;
-        let acc = 0;
-        let activeIdx = 0;
-        for (let k = 0; k < customBgmTracks.length; k++) {
-          if (pos < acc + customBgmTracks[k].duration || k === customBgmTracks.length - 1) {
-            activeIdx = k;
-            break;
+      if (usingCustomBgm) {
+        if (isZenith && qpSel?.kind === 'floor') {
+          const key = `__custom_floor__:${qpSel.track.floor}`;
+          if (npState.track !== key) {
+            npState = {
+              track: key,
+              trackIdx: qpSel.track.floor,
+              text: formatCustomTrackLine(qpSel.track),
+              jpText: '',
+              active: true,
+              showStartSec: nowSec,
+              fadeStartSec: nowSec + 5,
+              customShown: true,
+            };
           }
-          acc += customBgmTracks[k].duration;
+        } else if (Array.isArray(customBgmTracks) && customBgmTracks.length > 0) {
+          const totalCycleSec = customBgmTracks.reduce((s, tr) => s + tr.duration, 0);
+          const startF = isZenith && qpPlaylistStartFrame !== null ? qpPlaylistStartFrame : customBgmStartFrame;
+          const elapsed = Math.max(0, (encodedCount - startF) / fps);
+          const pos = totalCycleSec > 0 ? (elapsed % totalCycleSec) : 0;
+          let acc = 0;
+          let activeIdx = 0;
+          for (let k = 0; k < customBgmTracks.length; k++) {
+            if (pos < acc + customBgmTracks[k].duration || k === customBgmTracks.length - 1) {
+              activeIdx = k;
+              break;
+            }
+            acc += customBgmTracks[k].duration;
+          }
+          const key = `__custom__:${activeIdx}`;
+          if (npState.track !== key) {
+            npState = {
+              track: key,
+              trackIdx: activeIdx,
+              text: formatCustomTrackLine(customBgmTracks[activeIdx]),
+              jpText: '',
+              active: true,
+              showStartSec: nowSec,
+              fadeStartSec: nowSec + 5,
+              customShown: true,
+            };
+          }
+        } else if (!npState.customShown) {
+          const customTitle = String(native.settings?.video?.custombgmtitle || '').trim();
+          const base = customTitle || (customBgmPath.split(/[\\/]/).pop() || customBgmPath).replace(/\.[^.]+$/, '');
+          npState = { track: '__custom__', trackIdx: 0, text: base.toUpperCase(), jpText: '', active: true, showStartSec: nowSec, fadeStartSec: nowSec + 5, customShown: true };
         }
-        const key = `__custom__:${activeIdx}`;
-        if (npState.track !== key) {
-          npState = {
-            track: key,
-            trackIdx: activeIdx,
-            text: formatCustomTrackLine(customBgmTracks[activeIdx]),
-            jpText: '',
-            active: true,
-            showStartSec: nowSec,
-            fadeStartSec: nowSec + 5,
-            customShown: true,
-          };
+      } else if (npEl) {
+        const curTrack = native.audio?.BgmGetCurrent?.() || '';
+        if (curTrack && curTrack !== 'silence' && curTrack !== 'none' && curTrack !== npState.track) {
+          npState.track = curTrack;
+          if (npEl.classList.contains('hidden')) {
+            try { window.__trdrShowNowPlaying?.(curTrack); } catch { }
+          }
         }
-      } else if (!npState.customShown) {
-        const customTitle = String(native.settings?.video?.custombgmtitle || '').trim();
-        const base = customTitle || (customBgmPath.split(/[\\/]/).pop() || customBgmPath).replace(/\.[^.]+$/, '');
-        npState = { track: '__custom__', trackIdx: 0, text: base.toUpperCase(), jpText: '', active: true, showStartSec: nowSec, fadeStartSec: nowSec + 5, customShown: true };
-      }
-    } else if (npEl) {
-      const curTrack = native.audio?.BgmGetCurrent?.() || '';
-      if (curTrack && curTrack !== 'silence' && curTrack !== 'none' && curTrack !== npState.track) {
-        npState.track = curTrack;
-        if (npEl.classList.contains('hidden')) {
-          try { window.__trdrShowNowPlaying?.(curTrack); } catch { }
+        const isHidden = npEl.classList.contains('hidden');
+        const txt = (npEl.textContent || '').trim();
+        const jpTxt = npJpEl && !npJpEl.classList.contains('hidden') ? (npJpEl.textContent || '').trim() : '';
+        if (!isHidden && txt) {
+          if (!npState.active || npState.text !== txt) {
+            npState = { track: npState.track, text: txt, jpText: jpTxt, active: true, showStartSec: nowSec, fadeStartSec: -1, customShown: false };
+          } else if (jpTxt) {
+            npState.jpText = jpTxt;
+          }
+        } else if (npState.active && npState.fadeStartSec < 0) {
+          npState.fadeStartSec = nowSec;
         }
-      }
-      const isHidden = npEl.classList.contains('hidden');
-      const txt = (npEl.textContent || '').trim();
-      const jpTxt = npJpEl && !npJpEl.classList.contains('hidden') ? (npJpEl.textContent || '').trim() : '';
-      if (!isHidden && txt) {
-        if (!npState.active || npState.text !== txt) {
-          npState = { track: npState.track, text: txt, jpText: jpTxt, active: true, showStartSec: nowSec, fadeStartSec: -1, customShown: false };
-        } else if (jpTxt) {
-          npState.jpText = jpTxt;
-        }
-      } else if (npState.active && npState.fadeStartSec < 0) {
-        npState.fadeStartSec = nowSec;
       }
     }
 
@@ -872,7 +1300,7 @@ window.__runReplayExport = async function ({
     if (alpha <= 0.005) return;
 
     const hk = height / 1080;
-    const npCfg = hudLayout?.nowPlaying;
+    const npCfg = activeHudLayout?.nowPlaying;
     const npDx = (Number(npCfg?.dx) || 0) * hk;
     const npDy = (Number(npCfg?.dy) || 0) * hk;
     const npScale = Math.max(0.5, Math.min(1.5, Number(npCfg?.scale) || 1));
@@ -1857,6 +2285,162 @@ window.__runReplayExport = async function ({
         }
       }
 
+      // Layout Editor live engine snapshot: freeze right at this mid-game frame and return a crisp frame + live element bounds!
+      if (clip?.snapshot) {
+        if (clip.blankBoard) {
+          // On Blank Board preview: keep the well spotless (hide falling/ghost) and spawn crisp sample callouts
+          // so the user can clearly see & position B2B and Action Text alongside every counter & board element!
+          for (const b of getLiveBoards()) {
+            try {
+              const falling = b.elements?.get?.('falling');
+              if (falling?.falling) falling.falling.visible = false;
+              const b2bEl = b.elements?.get?.('b2b');
+              if (b2bEl && !b2bEl.text) {
+                b2bEl.create(4);
+                if (b2bEl.text) b2bEl.text.alpha = 1;
+                if (b2bEl.spr) b2bEl.spr.alpha = 1;
+              }
+              const tspinFx = b.effects?.get?.('tspin');
+              if (tspinFx && !tspinFx.text) {
+                tspinFx.create('T-SPIN');
+                if (tspinFx.text) tspinFx.text.alpha = 1;
+              }
+              const clearFx = b.effects?.get?.('clear');
+              if (clearFx && !clearFx.text) {
+                clearFx.create('DOUBLE');
+                if (clearFx.text) clearFx.text.alpha = 1;
+              }
+              const comboFx = b.effects?.get?.('combo');
+              if (comboFx && !comboFx.text) {
+                comboFx.create('2 COMBO');
+                if (comboFx.text) comboFx.text.alpha = 1;
+              }
+            } catch { }
+          }
+        }
+        const renderSnapshotFrame = (nextOpts = {}) => {
+          if ('hudLayout' in nextOpts) activeHudLayout = nextOpts.hudLayout;
+          if ('showScoreboard' in nextOpts) activeShowScoreboard = Boolean(nextOpts.showScoreboard);
+          if ('showNowPlaying' in nextOpts) activeShowNowPlaying = Boolean(nextOpts.showNowPlaying);
+          if ('showProfile' in nextOpts) activeShowProfile = Boolean(nextOpts.showProfile);
+          if (nextOpts.video && native.settings?.video) {
+            const zoomChanged = nextOpts.video.zoom !== undefined && nextOpts.video.zoom !== native.settings.video.zoom;
+            try { Object.assign(native.settings.video, nextOpts.video); } catch { }
+            try { window.__trdrApplySettings?.(); } catch { }
+            try { window.__trdrRebuildFilters?.(); } catch { }
+            if (zoomChanged) {
+              try { window.dispatchEvent(new Event('resize')); } catch { }
+            }
+          }
+          if (window.__zenithPres?._panelSoil?.darkover) {
+            const bgSetting = Number(native.settings?.video?.background ?? bgOpacity / 100);
+            const bgFrac = Math.max(0, Math.min(1, Number.isFinite(bgSetting) ? bgSetting : 1));
+            window.__zenithPres._panelSoil.darkover.alpha = 0.8 * (1 - bgFrac);
+          }
+
+          centerGameplayStage();
+          native.app.renderer.clear();
+          native.app.renderer.render(native.app.stage);
+
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, width, height);
+          if (window.__zenithPres) {
+            ctx.save();
+            ctx.filter = 'brightness(1.62)';
+          }
+          ctx.drawImage(native.app.view, 0, 0, native.app.view.width, native.app.view.height, 0, 0, width, height);
+          if (window.__zenithPres) ctx.restore();
+          if (native.foreground?.view && native.foreground.view.width > 0) {
+            native.foreground.renderer.clear();
+            native.foreground.renderer.render(native.foreground.stage);
+            ctx.drawImage(native.foreground.view, 0, 0, native.foreground.view.width, native.foreground.view.height, 0, 0, width, height);
+          }
+
+          if (activeShowScoreboard && scoreboard && !singleplayer) {
+            const scores = scoreboard.perRound?.[roundNum - 1] || { s1: 0, s2: 0 };
+            drawMatchScoreboard({ s1: scores.s1, s2: scores.s2, flashSide: 0, offsetY: 0, alpha: 1 });
+          }
+
+          if (activeShowProfile && loadedProfiles.some(Boolean)) {
+            const baseScale = height / 1080;
+            const isTwo = !singleplayer && loadedProfiles[1];
+            const marginX = Math.round(32 * baseScale);
+            const drawSnapProf = (prof, side) => {
+              if (!prof || !prof.cardImg) return;
+              const pCfg = side === 1 && activeHudLayout?.profile2 ? activeHudLayout.profile2 : activeHudLayout?.profile;
+              const pOpacityRaw = Number(pCfg?.opacity);
+              const pOpacity = Number.isFinite(pOpacityRaw) ? Math.max(0, Math.min(1, pOpacityRaw)) : 1;
+              if (pOpacity <= 0) return;
+              const pScale = Math.max(0.5, Math.min(1.5, Number(pCfg?.scale) || 1));
+              const pDxRaw = Number(pCfg?.dx) || 0;
+              const pDyRaw = Number(pCfg?.dy) || 0;
+              const pDx = pDxRaw * baseScale;
+              const pDy = pDyRaw * baseScale;
+              const scale = baseScale * pScale;
+              const maxW = Math.round((isTwo ? 640 : 740) * scale);
+              const maxH = Math.round((isTwo ? 380 : 420) * scale);
+              const imgW = prof.cardImg.naturalWidth || prof.cardImg.width || maxW;
+              const imgH = prof.cardImg.naturalHeight || prof.cardImg.height || Math.round(maxW * 0.45);
+              const fit = Math.min(maxW / imgW, maxH / imgH);
+              const drawW = Math.round(imgW * fit);
+              const drawH = Math.round(imgH * fit);
+              const topBlend = Math.max(0, Math.min(1, -pDyRaw / 500));
+              const bottomAnchoredY = height - drawH - 28 * baseScale + pDy;
+              const topAnchoredY = (1080 - (isTwo ? 240 : 280) * pScale - 28 + pDyRaw) * baseScale;
+              const rawCardY = bottomAnchoredY * (1 - topBlend) + topAnchoredY * topBlend;
+              const minY = Math.round(16 * baseScale);
+              const maxY = Math.max(minY, Math.round(height - drawH - 16 * baseScale));
+              const cardY = Math.max(minY, Math.min(maxY, Math.round(rawCardY)));
+              const isRight = side === 1;
+              const baseX = isTwo
+                ? (isRight ? width - marginX - drawW : marginX) + pDx
+                : Math.round((width - drawW) / 2 + pDx);
+              ctx.save();
+              ctx.globalAlpha = pOpacity;
+              ctx.drawImage(prof.cardImg, baseX, cardY, drawW, drawH);
+              ctx.restore();
+            };
+            drawSnapProf(loadedProfiles[0], 0);
+            if (isTwo) drawSnapProf(loadedProfiles[1], 1);
+          }
+
+          if (activeShowNowPlaying) {
+            const savedNp = { ...npState };
+            if (!npState.active || !npState.text) {
+              npState = {
+                ...npState,
+                active: true,
+                text: npState.text || 'NOW PLAYING - TETR.IO BGM',
+                jpText: '',
+                showStartSec: -1,
+                fadeStartSec: -1,
+              };
+            } else {
+              npState.showStartSec = -1;
+              npState.fadeStartSec = -1;
+            }
+            drawNowPlayingToast(true);
+            npState = savedNp;
+          }
+
+          const { activeElements, elementBounds, inspectorBoxes } = collectLayoutElementBounds();
+          return {
+            dataUrl: canvas.toDataURL('image/jpeg', 0.9),
+            width,
+            height,
+            singleplayer: Boolean(singleplayer),
+            isZenith: Boolean(isZenith),
+            blankBoard: Boolean(clip.blankBoard),
+            activeElements,
+            elementBounds,
+            inspectorBoxes,
+          };
+        };
+
+        window.__layoutSnapCtx = { renderFrame: renderSnapshotFrame };
+        return renderSnapshotFrame();
+      }
+
       // Round Score Screen: SS_START after the KO, drawn over the live game (the replay waits for it to finish)
       if (
         roundScreen && autoNext && !isFinalRound && !clip && !singleplayer && scoreboard &&
@@ -2017,7 +2601,7 @@ window.__runReplayExport = async function ({
 
         const drawProfileCard = (prof, side) => {
           if (!prof || !prof.cardImg) return;
-          const pCfg = side === 1 && hudLayout?.profile2 ? hudLayout.profile2 : hudLayout?.profile;
+          const pCfg = side === 1 && activeHudLayout?.profile2 ? activeHudLayout.profile2 : activeHudLayout?.profile;
           const pOpacityRaw = Number(pCfg?.opacity);
           const pOpacity = Number.isFinite(pOpacityRaw) ? Math.max(0, Math.min(1, pOpacityRaw)) : 1;
           if (pOpacity <= 0) return;
@@ -4103,5 +4687,12 @@ window.__runReplayExport = async function ({
     sfxCount: window.__offlineSfx?.length || 0,
     bgmOpsCount: window.__offlineBgmOps?.length || 0,
   };
+};
+
+window.__updateLayoutSnapshot = function (nextOpts) {
+  if (!window.__layoutSnapCtx || typeof window.__layoutSnapCtx.renderFrame !== 'function') {
+    return null;
+  }
+  return window.__layoutSnapCtx.renderFrame(nextOpts || {});
 };
 true;

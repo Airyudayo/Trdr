@@ -1084,6 +1084,13 @@ function patchTetrioClient(source, { appearance = null, graphicsPreset = null, v
     (m, fnName) => `window.__trdrDefaultAvatar=${fnName};${m}`
   );
 
+  // Track active Board instances so HUD layout overrides can target individual board-side elements
+  // (counters like PPS/TIME/ATTACK/VS/LINES/SCORE/FINESSE, hold, next, username, b2b, action text, bars)
+  source = source.replace(
+    /class (\w+)\{constructor\((\w+)\)\{this\.textures=new Map,this\.elements=new Map,this\.actorfactories=new Map,this\.effects=new Map,this\.progressive=new Map,this\.ctx=\2,this\._init\(\)\}/,
+    (m) => `${m.slice(0, -1)},(window.__trdrBoards||(window.__trdrBoards=new Set)).add(this)}`
+  );
+
   return source;
 }
 

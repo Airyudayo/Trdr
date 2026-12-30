@@ -670,7 +670,6 @@ function updateStatusDot() {
 }
 const cachePathInput = document.getElementById('cachePathInput');
 const setupBtn = document.getElementById('setupBtn');
-const expLayoutTabCheck = document.getElementById('expLayoutTabCheck');
 
 // Render Tab Elements
 const dropZone = document.getElementById('dropZone');
@@ -3428,8 +3427,29 @@ function hideClipVideo() {
   syncClipPlayBtn();
 }
 
+function isCustomizeTabActive() {
+  return Boolean(document.getElementById('tab-engine')?.classList.contains('active'));
+}
+
 function scheduleClip(delayMs = 600) {
   if (!clipState.info) return;
+  if (typeof isHudTabActive === 'function' && isHudTabActive()) {
+    clipState.dirtyForEngine = true;
+    scheduleLayoutPreview(Math.min(delayMs, 220));
+    return;
+  }
+  // Preview engine only starts when the user is on the Customize tab
+  if (!isCustomizeTabActive()) {
+    clearTimeout(clipState.timer);
+    clipState.timer = null;
+    clipState.dirtyForEngine = true;
+    if (clipState.hasVideo) hideClipVideo();
+    const title = clipEl('clipPlaceholderTitle');
+    const sub = clipEl('clipPlaceholderSub');
+    if (title) title.textContent = 'Preview ready';
+    if (sub) sub.textContent = 'Open the Customize tab to render a preview clip.';
+    return;
+  }
   // the old clip no longer matches the settings: stop it
   if (clipState.hasVideo) {
     hideClipVideo();
@@ -3449,6 +3469,10 @@ async function requestClip() {
   clearTimeout(clipState.timer);
   clipState.timer = null;
   if (!selectedReplayPath || !clipState.info) return;
+  if (!isCustomizeTabActive()) {
+    clipState.dirtyForEngine = true;
+    return;
+  }
   if (typeof window.api?.renderClip !== 'function') {
     clipState.error = 'Preview is not available in this build.';
     setClipOverlay(clipState.error);
@@ -3482,6 +3506,7 @@ async function requestClip() {
     });
     if (seq !== clipState.seq) return;
     clipState.running = false;
+    if (res?.superseded || !res?.url) return;
     showClip(res.url);
   } catch (err) {
     if (seq !== clipState.seq) return;
@@ -3552,19 +3577,32 @@ function playClipVideo() {
   });
 }
 
-// Preview sound only on the Customize tab: pause when leaving it, play a finished-but-unseen clip on return
+// Preview sound only on the Customize tab: pause when leaving it, start rendering only when opening Customize
 function onClipTabChange(tab) {
   const video = clipEl('clipVideo');
-  if (!video) return;
-  if (tab === 'engine') {
-    if (clipState.pendingPlay) playClipVideo();
-  } else if (!video.paused) {
-    video.pause();
+  if (video) {
+    if (tab === 'engine') {
+      if (clipState.pendingPlay) playClipVideo();
+    } else if (!video.paused) {
+      video.pause();
+    }
+    syncClipPlayBtn();
   }
-  syncClipPlayBtn();
+  if (tab !== 'engine') {
+    clearTimeout(clipState.timer);
+    clipState.timer = null;
+  }
+  if (tab === 'hud') {
+    if (typeof updateHudUi === 'function') updateHudUi();
+    if (typeof scheduleLayoutPreview === 'function') scheduleLayoutPreview(40);
+  } else if (tab === 'engine' && clipState.info && !busy && (clipState.dirtyForEngine || (!clipState.hasVideo && !clipState.running))) {
+    clipState.dirtyForEngine = false;
+    scheduleClip(60);
+  }
 }
 
 function handleClipProgress(data) {
+  if (typeof handleHudSnapProgress === 'function' && handleHudSnapProgress(data)) return;
   const gen = Number(data.gen) || 0;
   if (gen < clipState.latestGen) return;
   clipState.latestGen = gen;
@@ -3574,15 +3612,36 @@ function handleClipProgress(data) {
 }
 
 function onClipReplayLoaded(info) {
+  clearTimeout(clipState.timer);
+  clipState.timer = null;
   clipState.seq++;
   clipState.info = info;
+  const wasRunning = clipState.running;
   clipState.running = false;
   clipState.pending = false;
+  clipState.dirtyForEngine = true;
   clipState.error = '';
   hideClipVideo();
   setClipOverlay('');
   pickClip(info);
-  scheduleClip(50);
+  if (typeof onHudReplayLoaded === 'function') onHudReplayLoaded(info);
+  if (typeof isHudTabActive === 'function' && isHudTabActive()) {
+    scheduleLayoutPreview(50);
+  } else if (isCustomizeTabActive()) {
+    clipState.dirtyForEngine = false;
+    scheduleClip(60);
+  } else {
+    // Do not start preview engine until the user clicks into Customize; stop any stale preview from previous replay
+    if (wasRunning || clipEngineAlive) {
+      clipEngineAlive = false;
+      window.api.stopClip?.().catch(() => {});
+    }
+    const title = clipEl('clipPlaceholderTitle');
+    const sub = clipEl('clipPlaceholderSub');
+    if (title) title.textContent = 'Preview ready';
+    if (sub) sub.textContent = 'Open the Customize tab to render a preview clip.';
+  }
+  updateClipUi();
 }
 
 async function stopClipForRender() {
@@ -3591,6 +3650,7 @@ async function stopClipForRender() {
   clearTimeout(clipIdleTimer);
   clipIdleTimer = null;
   clipEngineAlive = false;
+  if (typeof resetHudSnapshotForRender === 'function') resetHudSnapshotForRender();
   if (clipState.running) clipState.pending = true;
   clipState.running = false;
   clipState.seq++;
@@ -4544,24 +4604,1098 @@ if (typeof window.api?.windowAction === 'function') {
 // --- HUD Layout Editor (HUD Tab) ---
 const HUD_STORAGE_KEY = 'trdr_hud_layout_v1';
 const hudStage = document.getElementById('hudStage');
+const hudBlankCanvas = document.getElementById('hudBlankCanvas');
+const hudEnginePreview = document.getElementById('hudEnginePreview');
+const hudEnginePlaceholder = document.getElementById('hudEnginePlaceholder');
+const hudPlaceholderTitle = document.getElementById('hudPlaceholderTitle');
+const hudPlaceholderSub = document.getElementById('hudPlaceholderSub');
+const hudEngineBadge = document.getElementById('hudEngineBadge');
+const hudDetailOverlay = document.getElementById('hudDetailOverlay');
+const hudSnapGuides = document.getElementById('hudSnapGuides');
+const hudInspectorLegend = document.getElementById('hudInspectorLegend');
+const hudInspectorCount = document.getElementById('hudInspectorCount');
+const hudBlankBtn = document.getElementById('hudBlankBtn');
+const hudRefreshBtn = document.getElementById('hudRefreshBtn');
+const hudOverlayToggleBtn = document.getElementById('hudOverlayToggleBtn');
 const hudModeBtn = document.getElementById('hudModeBtn');
 const hudResetAllBtn = document.getElementById('hudResetAllBtn');
 let hudPreview2P = true;
+let hudGuidesVisible = true;
+let hudBlankBoard = true; // default to clean Blank Board so Layout works even with no replay loaded!
+let hudDraggingDetail = false;
+
+// Per-element board-side HUD details (counters + board-adjacent elements)
+const BOARD_DETAIL_DEFS = [
+  { key: 'pps', label: 'PPS / Pieces', short: 'PPS' },
+  { key: 'time', label: 'Time', short: 'Time' },
+  { key: 'attack', label: 'Attack / APM', short: 'Attack' },
+  { key: 'vs', label: 'VS Score', short: 'VS Score' },
+  { key: 'lines', label: 'Lines', short: 'Lines' },
+  { key: 'score', label: 'Score', short: 'Score' },
+  { key: 'finesse', label: 'Finesse', short: 'Finesse' },
+  { key: 'inputs', label: 'Inputs', short: 'Inputs' },
+  { key: 'level', label: 'Level', short: 'Level' },
+  { key: 'hold', label: 'Hold Box', short: 'Hold' },
+  { key: 'next', label: 'Next Queue', short: 'Next' },
+  { key: 'username', label: 'Username', short: 'Username' },
+  { key: 'tspin', label: 'T-Spin', short: 'T-Spin' },
+  { key: 'clear', label: 'Clear Text', short: 'Clear' },
+  { key: 'b2b', label: 'B2B Badge', short: 'B2B' },
+  { key: 'combo', label: 'Combo', short: 'Combo' },
+  { key: 'also', label: 'Extra Callout', short: 'Callout' },
+  { key: 'garbageBar', label: 'Garbage Bar', short: 'Garbage Bar' },
+  { key: 'progressBar', label: 'Progress Bar', short: 'Progress Bar' },
+  { key: 'replayTag', label: 'Replay Tag', short: 'Replay Tag' },
+];
+const BOARD_DETAIL_MAP = Object.fromEntries(BOARD_DETAIL_DEFS.map((d) => [d.key, d]));
+
+const hudDetailScopeBar = document.getElementById('hudDetailScopeBar');
+const hudDetailTabs = document.getElementById('hudDetailTabs');
+const hudDetailActiveName = document.getElementById('hudDetailActiveName');
+const hudDetailVisibleCheck = document.getElementById('hudDetailVisibleCheck');
+const hudDetailVisibleLabel = document.getElementById('hudDetailVisibleLabel');
+const hudDetailXRange = document.getElementById('hudDetailXRange');
+const hudDetailYRange = document.getElementById('hudDetailYRange');
+const hudDetailScaleRange = document.getElementById('hudDetailScaleRange');
+const hudDetailOpacityRange = document.getElementById('hudDetailOpacityRange');
+const hudDetailXVal = document.getElementById('hudDetailXVal');
+const hudDetailYVal = document.getElementById('hudDetailYVal');
+const hudDetailScaleVal = document.getElementById('hudDetailScaleVal');
+const hudDetailOpacityVal = document.getElementById('hudDetailOpacityVal');
+const hudDetailResetBtn = document.getElementById('hudDetailResetBtn');
+const hudDetailResetAllBtn = document.getElementById('hudDetailResetAllBtn');
+const hudDetailControls = document.querySelector('#hudBoardDetailsCard .hud-detail-controls');
+
+let hudSelectedDetail = null;
+let hudDetailScope = 'both'; // 'both' | 'p1' | 'p2'
+let hudLastSeparatePlayer = 'p1'; // remembers active player in Separate mode
+const hudElementsState = {};
+const hudElementsP1State = {};
+const hudElementsP2State = {};
+const defaultDetailEntry = () => ({ visible: true, dx: 0, dy: 0, scale: 1, opacity: 1 });
+for (const d of BOARD_DETAIL_DEFS) {
+  hudElementsState[d.key] = defaultDetailEntry();
+  hudElementsP1State[d.key] = defaultDetailEntry();
+  hudElementsP2State[d.key] = defaultDetailEntry();
+}
+
+function getDetailStore(scope = hudDetailScope) {
+  if (scope === 'p1') return hudElementsP1State;
+  if (scope === 'p2') return hudElementsP2State;
+  return hudElementsState;
+}
+
+function syncHudScopeBar() {
+  if (!hudDetailScopeBar) return;
+  hudDetailScopeBar.classList.toggle('hidden', !hudPreview2P);
+  if (!hudPreview2P && hudDetailScope !== 'both') {
+    hudDetailScope = 'both';
+  }
+  const isSeparate = hudDetailScope !== 'both';
+  for (const btn of hudDetailScopeBar.querySelectorAll('.hud-scope-btn')) {
+    const mode = btn.dataset.mode;
+    btn.classList.toggle('is-active', mode === 'separate' ? isSeparate : !isSeparate);
+    if (mode === 'separate') {
+      btn.textContent = isSeparate ? `Separate · ${hudDetailScope.toUpperCase()}` : 'Separate';
+    }
+  }
+}
+
+hudDetailScopeBar?.addEventListener('click', (e) => {
+  const btn = e.target?.closest?.('.hud-scope-btn');
+  if (!btn || !btn.dataset.mode) return;
+  if (btn.dataset.mode === 'both') {
+    hudDetailScope = 'both';
+  } else {
+    if (hudDetailScope === 'both') {
+      hudDetailScope = hudLastSeparatePlayer;
+    } else {
+      hudDetailScope = hudDetailScope === 'p1' ? 'p2' : 'p1';
+      hudLastSeparatePlayer = hudDetailScope;
+    }
+  }
+  syncHudScopeBar();
+  syncHudDetailEditor();
+  renderHudDetailTabs();
+  renderHudDetailOverlay();
+});
+
+function isDetailModified(st) {
+  if (!st) return false;
+  return (
+    st.visible === false ||
+    (Number(st.dx) || 0) !== 0 ||
+    (Number(st.dy) || 0) !== 0 ||
+    Math.abs((Number(st.scale) || 1) - 1) > 0.005 ||
+    Math.abs((Number(st.opacity ?? 1)) - 1) > 0.005
+  );
+}
+
+// Live engine snapshot state for the Layout tab
+const hudSnapState = {
+  timer: null,
+  running: false,
+  queuedAfterRun: false,
+  seq: 0,
+  ready: false,
+  hasImage: false,
+  round: 1,
+  startSec: 0,
+  activeElements: new Set(),
+  elementBounds: {},
+  inspectorBoxes: [],
+  error: '',
+};
+
+function usingBlankBoard() {
+  return hudBlankBoard || !selectedReplayPath || !clipState.info;
+}
+
+function syncHudSourceBtns() {
+  const hasReplay = Boolean(selectedReplayPath && clipState.info);
+  const blank = usingBlankBoard();
+  if (hudBlankBtn) {
+    hudBlankBtn.textContent = blank ? 'Blank Board (Instant)' : 'Engine Replay';
+    hudBlankBtn.classList.toggle('btn-primary', blank);
+    hudBlankBtn.classList.toggle('btn-secondary', !blank);
+    hudBlankBtn.title = hasReplay
+      ? (blank ? 'Instant empty board without starting engine (click to render loaded replay in engine)' : 'Rendered from loaded replay in engine (click for instant Blank Board)')
+      : 'Instant empty board without starting TETR.IO engine (load a replay in Render tab to preview real replay)';
+  }
+  if (hudRefreshBtn) {
+    hudRefreshBtn.classList.toggle('hidden', blank);
+  }
+  if (hudModeBtn) {
+    hudModeBtn.classList.toggle('hidden', !blank && hasReplay);
+    hudModeBtn.textContent = hudPreview2P ? 'Preview: 2P Versus' : 'Preview: 1P Solo';
+  }
+}
+
+// Instant 0ms 1:1 TETR.IO-faithful Blank Board Renderer on HTML5 Canvas (1920x1080)
+// Uses exact lp.generic.ns.Board geometry + locally cached TETR.IO HUN font, queue.png, grid.png & board.png (zero engine startup!).
+const layoutAssets = {
+  loaded: false,
+  fontReady: false,
+  queueImg: null,
+  gridImg: null,
+  boardImg: null,
+  minoImg: null,
+};
+
+async function loadLayoutEngineAssets() {
+  if (layoutAssets.loaded) return;
+  layoutAssets.loaded = true;
+  if (typeof window.api?.getLayoutAssets !== 'function') return;
+  let assets = null;
+  try {
+    assets = await window.api.getLayoutAssets();
+  } catch {
+    return;
+  }
+  if (!assets || typeof assets !== 'object') return;
+  const loadImg = (url) =>
+    new Promise((resolve) => {
+      if (!url) return resolve(null);
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  const jobs = [];
+  if (assets.hunFont && typeof FontFace === 'function') {
+    jobs.push(
+      (async () => {
+        try {
+          const ff = new FontFace('HUN', `url(${assets.hunFont})`);
+          await ff.load();
+          document.fonts.add(ff);
+          layoutAssets.fontReady = true;
+        } catch { }
+      })()
+    );
+  }
+  jobs.push(loadImg(assets.queuePng).then((im) => { layoutAssets.queueImg = im; }));
+  jobs.push(loadImg(assets.gridPng).then((im) => { layoutAssets.gridImg = im; }));
+  jobs.push(loadImg(assets.boardPng).then((im) => { layoutAssets.boardImg = im; }));
+  jobs.push(loadImg(assets.minoPng).then((im) => { layoutAssets.minoImg = im; }));
+  await Promise.all(jobs);
+  if (usingBlankBoard()) {
+    renderInstantBlankBoard();
+    updateHudUi();
+  }
+}
+
+// Exact TETR.IO Hc.tetrio.colors.base palette + tetrio.png column indices
+const BLANK_PIECE_SHAPES = {
+  z: { color: '#ce5259', col: 0, cells: [[0, 0], [1, 0], [1, 1], [2, 1]] },
+  l: { color: '#ce8152', col: 1, cells: [[2, 0], [0, 1], [1, 1], [2, 1]] },
+  o: { color: '#cec552', col: 2, cells: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+  s: { color: '#80ce52', col: 3, cells: [[1, 0], [2, 0], [0, 1], [1, 1]] },
+  i: { color: '#52ceac', col: 4, cells: [[0, 1], [1, 1], [2, 1], [3, 1]] },
+  j: { color: '#6652ce', col: 5, cells: [[0, 0], [0, 1], [1, 1], [2, 1]] },
+  t: { color: '#c352ce', col: 6, cells: [[1, 0], [0, 1], [1, 1], [2, 1]] },
+};
+
+// PixiJS NineSlicePlane equivalent: draws (sx, sy, sw, sh) from img into (dx, dy, dw, dh) with corner slices scaled by texScale
+function drawNineSlice(ctx, img, sx, sy, sw, sh, slices, dx, dy, dw, dh, texScale) {
+  const [sl, st, sr, sb] = slices;
+  const dl = Math.min(dw * 0.49, sl * texScale);
+  const dt = Math.min(dh * 0.49, st * texScale);
+  const dr = Math.min(dw * 0.49, sr * texScale);
+  const db = Math.min(dh * 0.49, sb * texScale);
+  const smw = Math.max(0, sw - sl - sr);
+  const smh = Math.max(0, sh - st - sb);
+  const dmw = Math.max(0, dw - dl - dr);
+  const dmh = Math.max(0, dh - dt - db);
+  const blit = (ax, ay, aw, ah, bx, by, bw, bh) => {
+    if (aw <= 0 || ah <= 0 || bw <= 0 || bh <= 0) return;
+    ctx.drawImage(img, ax, ay, aw, ah, bx, by, bw, bh);
+  };
+  // Top row
+  blit(sx, sy, sl, st, dx, dy, dl, dt);
+  blit(sx + sl, sy, smw, st, dx + dl, dy, dmw, dt);
+  blit(sx + sw - sr, sy, sr, st, dx + dw - dr, dy, dr, dt);
+  // Middle row
+  blit(sx, sy + st, sl, smh, dx, dy + dt, dl, dmh);
+  blit(sx + sl, sy + st, smw, smh, dx + dl, dy + dt, dmw, dmh);
+  blit(sx + sw - sr, sy + st, sr, smh, dx + dw - dr, dy + dt, dr, dmh);
+  // Bottom row
+  blit(sx, sy + sh - sb, sl, sb, dx, dy + dh - db, dl, db);
+  blit(sx + sl, sy + sh - sb, smw, sb, dx + dl, dy + dh - db, dmw, db);
+  blit(sx + sw - sr, sy + sh - sb, sr, sb, dx + dw - dr, dy + dh - db, dr, db);
+}
+
+function renderInstantBlankBoard() {
+  if (!hudBlankCanvas) return;
+  const ctx = hudBlankCanvas.getContext('2d');
+  if (!ctx) return;
+
+  const W = 1920;
+  const H = 1080;
+  const is2P = Boolean(hudPreview2P);
+  const hud = getHudLayout(true);
+  const elsShared = hud?.elements || {};
+  const elsP1 = hud?.elementsP1 || {};
+  const elsP2 = hud?.elementsP2 || {};
+  const getEl = (bIdx, key) => {
+    const perBoard = bIdx === 0 ? elsP1 : elsP2;
+    const raw = Object.prototype.hasOwnProperty.call(perBoard, key)
+      ? perBoard[key]
+      : elsShared[key];
+    return {
+      visible: raw ? raw.visible !== false : true,
+      dx: Number(raw?.dx) || 0,
+      dy: Number(raw?.dy) || 0,
+      scale: Math.max(0.4, Math.min(2.0, Number(raw?.scale) || 1)),
+      opacity: raw && Number.isFinite(Number(raw.opacity)) ? Math.max(0, Math.min(1, Number(raw.opacity))) : 1,
+    };
+  };
+
+  const bgOp = Math.max(0, Math.min(1, (Number(bgOpacityRange?.value) ?? 85) / 100));
+  const boardOp = Math.max(0, Math.min(1, (Number(boardOpacityRange?.value) ?? 85) / 100));
+  const gridOp = Math.max(0, Math.min(1, (Number(gridOpacityRange?.value) ?? 15) / 100));
+  const zoom = Math.max(0.5, Math.min(1.3, (Number(boardSizeRange?.value) || 100) / 100));
+  const b1Dx = Number(hud?.board?.dx) || 0;
+  const b1Dy = Number(hud?.board?.dy) || 0;
+  const b1Sc = Math.max(0.5, Math.min(1.5, Number(hud?.board?.scale) || 1));
+  const b2Dx = is2P && !hudBoardLinked ? (Number(hud?.board2?.dx) || 0) : b1Dx;
+  const b2Dy = is2P && !hudBoardLinked ? (Number(hud?.board2?.dy) || 0) : b1Dy;
+  const b2Sc = is2P && !hudBoardLinked ? Math.max(0.5, Math.min(1.5, Number(hud?.board2?.scale) || 1)) : b1Sc;
+
+  // TETR.IO uses HUN font throughout (loaded from cached hun2.ttf)
+  const HUN_FONT = layoutAssets.fontReady ? 'HUN, "Segoe UI", sans-serif' : '"Segoe UI", Inter, system-ui, sans-serif';
+  // Exact TETR.IO board-local constants: Mc.x = 30, well = 300x600, Fn(e) = e * (30/92)
+  const FN = 30 / 92;
+  const BASE_S = 1.15; // Verified 1:1 against real TETR.IO 1920x1080 output (600 * 1.15 = 690px)
+
+  // 1. Pure black canvas background
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, W, H);
+
+  const drawMino = (x, y, sz, pieceKey) => {
+    const def = BLANK_PIECE_SHAPES[pieceKey];
+    if (!def) return;
+    if (layoutAssets.minoImg && layoutAssets.minoImg.naturalWidth > 0) {
+      const mImg = layoutAssets.minoImg;
+      const cellPx = Math.floor(mImg.naturalHeight / 2) || Math.floor(mImg.naturalWidth / 12);
+      if (cellPx > 0) {
+        ctx.drawImage(mImg, def.col * cellPx, 0, cellPx, cellPx, x, y, sz, sz);
+        return;
+      }
+    }
+    // Faithful TETR.IO simple mino block shading
+    ctx.fillStyle = def.color;
+    ctx.fillRect(x, y, sz, sz);
+    const bevel = Math.max(2, sz * 0.14);
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    ctx.fillRect(x, y, sz, bevel);
+    ctx.fillRect(x, y, bevel, sz);
+    ctx.fillStyle = 'rgba(0,0,0,0.24)';
+    ctx.fillRect(x, y + sz - bevel, sz, bevel);
+    ctx.fillRect(x + sz - bevel, y, bevel, sz);
+  };
+
+  const drawMiniPiece = (pieceKey, cx, cy, cellSz) => {
+    const def = BLANK_PIECE_SHAPES[pieceKey];
+    if (!def) return;
+    let minX = 99, maxX = -99, minY = 99, maxY = -99;
+    for (const [px, py] of def.cells) {
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    const pw = (maxX - minX + 1) * cellSz;
+    const ph = (maxY - minY + 1) * cellSz;
+    const ox = cx - pw / 2;
+    const oy = cy - ph / 2;
+    for (const [px, py] of def.cells) {
+      drawMino(ox + (px - minX) * cellSz, oy + (py - minY) * cellSz, cellSz, pieceKey);
+    }
+  };
+
+  // Draw TETR.IO-style counter value with main digits + smaller muted suffix (\f3)
+  const drawCounterText = (title, main, sub, x, y, side, sc, alpha) => {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.textBaseline = 'top';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowOffsetY = 2 * sc;
+    ctx.shadowBlur = 4 * sc;
+
+    // Title: fontSize 20, weight 500
+    ctx.font = `500 ${20 * sc}px ${HUN_FONT}`;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.textAlign = side === 'left' ? 'right' : 'left';
+    ctx.fillText(title, x, y);
+    const titleW = ctx.measureText(title).width;
+
+    // Value: fontSize 38, weight 600 at y + 23
+    const valY = y + 23 * sc;
+    const mainFont = `600 ${38 * sc}px ${HUN_FONT}`;
+    const subFont = `500 ${22 * sc}px ${HUN_FONT}`;
+    ctx.font = mainFont;
+    const mainW = ctx.measureText(main).width;
+    ctx.font = subFont;
+    const subW = sub ? ctx.measureText(sub).width : 0;
+    const totalValW = mainW + subW;
+    const valLeft = side === 'left' ? x - totalValW : x;
+
+    ctx.textAlign = 'left';
+    ctx.font = mainFont;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(main, valLeft, valY);
+    if (sub) {
+      ctx.font = subFont;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.82)';
+      ctx.fillText(sub, valLeft + mainW, valY + 13 * sc);
+    }
+    ctx.restore();
+    return { w: Math.max(titleW, totalValW) + 8 * sc, h: 64 * sc };
+  };
+
+  const inspectorBoxes = [];
+  const activeSet = new Set();
+  const elementBounds = {};
+
+  // Exact TETR.IO 1P & 2P holder centers at 1920x1080 (including export-runner boardShift)
+  const boardCenters = is2P
+    ? [{ cx: 592, cy: 543 }, { cx: 1324, cy: 543 }]
+    : [{ cx: 960, cy: 496 }];
+
+  const pushBox = (bIdx, key, tag, category, x, y, w, h, scaleRef) => {
+    if (key !== 'board' && key !== 'board2') activeSet.add(key);
+    const entry = {
+      id: `b${bIdx}:${key}:${tag}`,
+      boardIndex: bIdx,
+      key,
+      tag,
+      category,
+      x: Math.round(x),
+      y: Math.round(y),
+      w: Math.round(w),
+      h: Math.round(h),
+      cx: x + w / 2,
+      cy: y + h / 2,
+      dxPer1080: 1 / Math.max(0.25, scaleRef || BASE_S),
+      dyPer1080: 1 / Math.max(0.25, scaleRef || BASE_S),
+    };
+    inspectorBoxes.push(entry);
+    if (bIdx === 0 && key !== 'board' && key !== 'board2' && !elementBounds[key]) {
+      elementBounds[key] = entry;
+    }
+  };
+
+  boardCenters.forEach((bc, bIdx) => {
+    const bDx = bIdx === 1 ? b2Dx : b1Dx;
+    const bDy = bIdx === 1 ? b2Dy : b1Dy;
+    const bSc = bIdx === 1 ? b2Sc : b1Sc;
+    const S = BASE_S * zoom * bSc;
+    const TEX_S = FN * S;
+    const wellW = 300 * S;
+    const wellH = 600 * S;
+    const wellX = bc.cx - wellW / 2 + bDx;
+    const wellY = bc.cy - wellH / 2 + bDy;
+
+    // Exact lp.generic.ns.boardsides math: barWidth = 20, barWidthOffset = 9 * FN
+    const barW = 20;
+    const barOff = 9 * FN;
+    const hasBar1 = is2P;
+    const hasBar2 = !is2P;
+    const leftSideX = wellX - (hasBar1 ? (barW + barOff) * S : 0);
+    const rightSideX = wellX + (300 + (hasBar2 ? (barW + barOff) : 0)) * S;
+
+    // A. Well background + exact TETR.IO 10x20 grid.png + exact border
+    ctx.save();
+    // Dark well backdrop (lp.generic.ns.background)
+    if (boardOp > 0.005) {
+      ctx.fillStyle = `rgba(0, 0, 0, ${boardOp.toFixed(3)})`;
+      ctx.fillRect(wellX - 1 * S, wellY, wellW + 2 * S, wellH + 1 * S);
+    }
+
+    // Exact lp.generic.ns.grid (tiles 184x184 from grid.png into 60x60 board-unit blocks)
+    if (gridOp > 0.005) {
+      ctx.save();
+      ctx.globalAlpha = gridOp;
+      if (layoutAssets.gridImg && layoutAssets.gridImg.naturalWidth >= 562) {
+        const gImg = layoutAssets.gridImg;
+        const tileW = 60 * S;
+        const tileH = 60 * S;
+        for (let row = 0; row < 10; row++) {
+          const sy = row === 0 ? 2 : row === 9 ? 378 : 190;
+          for (let col = 0; col < 5; col++) {
+            const sx = col === 0 ? 2 : col === 4 ? 378 : 190;
+            ctx.drawImage(gImg, sx, sy, 184, 184, wellX + col * tileW, wellY + row * tileH, tileW, tileH);
+          }
+        }
+      } else {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+        ctx.lineWidth = Math.max(1, S);
+        ctx.beginPath();
+        for (let c = 1; c < 10; c++) {
+          ctx.moveTo(wellX + c * 30 * S, wellY);
+          ctx.lineTo(wellX + c * 30 * S, wellY + wellH);
+        }
+        for (let r = 1; r < 20; r++) {
+          ctx.moveTo(wellX, wellY + r * 30 * S);
+          ctx.lineTo(wellX + wellW, wellY + r * 30 * S);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Exact lp.generic.ns.border (rect(111,2,27,18), slices [9,0,9,9], offsets [9,0,9,9])
+    const bOut = 9 * TEX_S;
+    if (layoutAssets.boardImg && layoutAssets.boardImg.naturalWidth > 0) {
+      drawNineSlice(
+        ctx, layoutAssets.boardImg, 111, 2, 27, 18, [11, 0, 11, 11],
+        wellX - bOut, wellY, wellW + bOut * 2, wellH + bOut, TEX_S
+      );
+    } else {
+      ctx.strokeStyle = 'rgba(218, 224, 232, 0.92)';
+      ctx.lineWidth = Math.max(2, bOut);
+      ctx.beginPath();
+      ctx.moveTo(wellX - bOut / 2, wellY);
+      ctx.lineTo(wellX - bOut / 2, wellY + wellH + bOut / 2);
+      ctx.lineTo(wellX + wellW + bOut / 2, wellY + wellH + bOut / 2);
+      ctx.lineTo(wellX + wellW + bOut / 2, wellY);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    pushBox(bIdx, bIdx === 1 ? 'board2' : 'board', `board[${bIdx}].well`, 'board', wellX - bOut, wellY, wellW + bOut * 2, wellH + bOut, S);
+
+    // A2. Replay Tag (exact lp.generic.ns.replaytag: queue.png rect(2, 294, 396, 77), anchor [1,0], pos (300, 15))
+    const repCfg = getEl(bIdx, 'replayTag');
+    activeSet.add('replayTag');
+    if (repCfg.visible && repCfg.opacity > 0.01) {
+      const rw = 396 * TEX_S * repCfg.scale;
+      const rh = 77 * TEX_S * repCfg.scale;
+      const rx = wellX + wellW - rw + repCfg.dx * S;
+      const ry = wellY + 15 * S + repCfg.dy * S;
+      ctx.save();
+      ctx.globalAlpha = repCfg.opacity;
+      if (layoutAssets.queueImg && layoutAssets.queueImg.naturalWidth >= 398) {
+        ctx.drawImage(layoutAssets.queueImg, 2, 294, 396, 77, rx, ry, rw, rh);
+      } else {
+        ctx.fillStyle = 'rgba(220, 226, 236, 0.85)';
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.fillStyle = '#000';
+        ctx.font = `700 ${16 * S * repCfg.scale}px ${HUN_FONT}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('REPLAY', rx + rw / 2, ry + rh / 2);
+      }
+      ctx.restore();
+      pushBox(bIdx, 'replayTag', `board[${bIdx}].replaytag`, 'hud', rx, ry, rw, rh, S);
+    }
+
+    // B. Separate Garbage Bar (bar1 in 2P) / Progress Bar (bar2 in 1P)
+    const barKey = hasBar1 ? 'garbageBar' : 'progressBar';
+    const barsCfg = getEl(bIdx, barKey);
+    activeSet.add(barKey);
+    if (barsCfg.visible && barsCfg.opacity > 0.01) {
+      const bw = barW * S * barsCfg.scale;
+      const bh = wellH * barsCfg.scale;
+      const bx0 = hasBar1
+        ? wellX - (barW + barOff) * S
+        : wellX + (300 + barOff) * S;
+      const bx = bx0 + barsCfg.dx * S;
+      const by = wellY + barsCfg.dy * S;
+      const bPad = 9 * TEX_S * barsCfg.scale;
+      ctx.save();
+      ctx.globalAlpha = barsCfg.opacity;
+      if (boardOp > 0.005) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${(boardOp * 0.9).toFixed(3)})`;
+        ctx.fillRect(bx, by, bw, bh);
+      }
+      const fillH = bh * (hasBar1 ? 0.16 : 0.28);
+      ctx.fillStyle = hasBar1 ? '#ff2a00' : '#ffcf00';
+      ctx.fillRect(bx + 2 * S, by + bh - fillH, Math.max(2, bw - 4 * S), fillH);
+      if (layoutAssets.boardImg && layoutAssets.boardImg.naturalWidth > 0) {
+        const srcX = hasBar1 ? 142 : 173;
+        drawNineSlice(
+          ctx, layoutAssets.boardImg, srcX, 2, 27, 18, [11, 0, 11, 11],
+          bx - bPad, by, bw + bPad * 2, bh + bPad, TEX_S * barsCfg.scale
+        );
+      } else {
+        ctx.strokeStyle = 'rgba(218, 224, 232, 0.88)';
+        ctx.lineWidth = Math.max(1.5, bPad);
+        ctx.beginPath();
+        ctx.moveTo(bx - bPad / 2, by);
+        ctx.lineTo(bx - bPad / 2, by + bh + bPad / 2);
+        ctx.lineTo(bx + bw + bPad / 2, by + bh + bPad / 2);
+        ctx.lineTo(bx + bw + bPad / 2, by);
+        ctx.stroke();
+      }
+      ctx.restore();
+      pushBox(bIdx, barKey, `board[${bIdx}].${hasBar1 ? 'garbagebar' : 'progressbar'}`, 'bars', bx - bPad, by, bw + bPad * 2, bh + bPad, S);
+    }
+
+    // C. Hold Box (exact lp.generic.ns.hold: queue.png rect(2, 148, 474, 142), slices [180,82,50,50], 156x118 board units)
+    const holdCfg = getEl(bIdx, 'hold');
+    activeSet.add('hold');
+    if (holdCfg.visible && holdCfg.opacity > 0.01) {
+      const hw = 156 * S * holdCfg.scale;
+      const hh = 118 * S * holdCfg.scale;
+      const hx = leftSideX - 156 * S + holdCfg.dx * S;
+      const hy = wellY + holdCfg.dy * S;
+      ctx.save();
+      ctx.globalAlpha = holdCfg.opacity;
+      if (boardOp > 0.005) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${(boardOp * 0.85).toFixed(3)})`;
+        ctx.fillRect(hx + 2 * S, hy + 26 * S * holdCfg.scale, hw - 4 * S, hh - 28 * S * holdCfg.scale);
+      }
+      if (layoutAssets.queueImg && layoutAssets.queueImg.naturalWidth >= 476) {
+        drawNineSlice(
+          ctx, layoutAssets.queueImg, 2, 148, 474, 142, [182, 84, 52, 52],
+          hx, hy, hw, hh, TEX_S * holdCfg.scale
+        );
+      } else {
+        ctx.fillStyle = '#e5e7eb';
+        ctx.fillRect(hx, hy, hw, 26 * S * holdCfg.scale);
+        ctx.fillStyle = '#000';
+        ctx.font = `700 ${18 * S * holdCfg.scale}px ${HUN_FONT}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('HOLD', hx + 8 * S * holdCfg.scale, hy + 14 * S * holdCfg.scale);
+        ctx.strokeStyle = '#e5e7eb';
+        ctx.lineWidth = Math.max(1.5, 2.5 * S * holdCfg.scale);
+        ctx.strokeRect(hx, hy, hw, hh);
+      }
+      ctx.restore();
+      pushBox(bIdx, 'hold', `board[${bIdx}].hold`, 'pieces', hx, hy, hw, hh, S);
+    }
+
+    // D. Next Queue (exact lp.generic.ns.next: queue.png rect(2, 2, 474, 142), slices [180,82,50,50], 156x478 board units)
+    const nextCfg = getEl(bIdx, 'next');
+    activeSet.add('next');
+    if (nextCfg.visible && nextCfg.opacity > 0.01) {
+      const nw = 156 * S * nextCfg.scale;
+      const nh = 478 * S * nextCfg.scale;
+      const nx = rightSideX + nextCfg.dx * S;
+      const ny = wellY + nextCfg.dy * S;
+      ctx.save();
+      ctx.globalAlpha = nextCfg.opacity;
+      if (boardOp > 0.005) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${(boardOp * 0.85).toFixed(3)})`;
+        ctx.fillRect(nx + 2 * S, ny + 26 * S * nextCfg.scale, nw - 4 * S, nh - 28 * S * nextCfg.scale);
+      }
+      if (layoutAssets.queueImg && layoutAssets.queueImg.naturalWidth >= 476) {
+        drawNineSlice(
+          ctx, layoutAssets.queueImg, 2, 2, 474, 142, [182, 84, 52, 52],
+          nx, ny, nw, nh, TEX_S * nextCfg.scale
+        );
+      } else {
+        ctx.fillStyle = '#e5e7eb';
+        ctx.fillRect(nx, ny, nw, 26 * S * nextCfg.scale);
+        ctx.fillStyle = '#000';
+        ctx.font = `700 ${18 * S * nextCfg.scale}px ${HUN_FONT}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('NEXT', nx + 8 * S * nextCfg.scale, ny + 14 * S * nextCfg.scale);
+        ctx.strokeStyle = '#e5e7eb';
+        ctx.lineWidth = Math.max(1.5, 2.5 * S * nextCfg.scale);
+        ctx.strokeRect(nx, ny, nw, nh);
+      }
+      ctx.restore();
+      pushBox(bIdx, 'next', `board[${bIdx}].next`, 'pieces', nx, ny, nw, nh, S);
+    }
+
+    // E. Separate Callouts on leftside (exact tetrio.js y coords: tspin=140, clear=170, b2b=220, combo=255)
+    const calloutItems = [
+      { key: 'tspin', text: 'T-SPIN', yLocal: 140, size: 30, color: '#d8b4fe', shadow: 'rgba(168,85,247,0.45)' },
+      { key: 'clear', text: 'DOUBLE', yLocal: 170, size: 45, color: '#ffffff', shadow: 'rgba(0,0,0,0.85)' },
+      { key: 'b2b', text: 'B 2 B   X   4', yLocal: 220, size: 22, color: '#00ffa8', shadow: 'rgba(0,255,168,0.45)' },
+      { key: 'combo', text: '2 COMBO', yLocal: 255, size: 60, color: '#ffffff', shadow: 'rgba(0,0,0,0.85)' },
+    ];
+    for (const item of calloutItems) {
+      activeSet.add(item.key);
+      const cfg = getEl(bIdx, item.key);
+      if (!cfg.visible || cfg.opacity <= 0.01) continue;
+      const sc = S * cfg.scale;
+      const ax = leftSideX - 10 * S + cfg.dx * S;
+      const ay = wellY + item.yLocal * S + cfg.dy * S;
+      ctx.save();
+      ctx.globalAlpha = cfg.opacity;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = item.color;
+      ctx.shadowColor = item.shadow;
+      ctx.shadowBlur = 7 * sc;
+      ctx.font = `600 ${item.size * sc}px ${HUN_FONT}`;
+      const tw = ctx.measureText(item.text).width;
+      ctx.fillText(item.text, ax, ay);
+      ctx.restore();
+      const bw = tw + 12 * sc;
+      const bh = item.size * sc * 1.15;
+      pushBox(bIdx, item.key, `board[${bIdx}].callout.${item.key}`, 'callouts', ax - bw + 6 * sc, ay - 2 * sc, bw, bh, S);
+    }
+
+    // F. Counters (exact lp.generic.ns.counter y positions: 545, 475, 405, 335 on leftside; 490 on rightside)
+    const counterList = is2P
+      ? [
+          { key: 'pps', title: 'PIECES', main: bIdx === 0 ? '19' : '25', sub: bIdx === 0 ? ', 1.83/S' : ', 2.40/S', side: 'left', yLocal: 405 },
+          { key: 'attack', title: 'ATTACK', main: bIdx === 0 ? '4' : '21', sub: bIdx === 0 ? ', 23.08/M' : ', 121.15/M', side: 'left', yLocal: 475 },
+          { key: 'time', title: 'TIME', main: '0:10', sub: '.400', side: 'left', yLocal: 545 },
+          { key: 'vs', title: 'VS SCORE', main: bIdx === 0 ? '38' : '201', sub: bIdx === 0 ? '.46' : '.92', side: 'right', yLocal: 490 },
+        ]
+      : [
+          { key: 'inputs', title: 'INPUTS', main: '42', sub: ', 2.21/P', side: 'left', yLocal: 335 },
+          { key: 'pps', title: 'PIECES', main: '19', sub: ', 2.15/S', side: 'left', yLocal: 405 },
+          { key: 'lines', title: 'LINES', main: '8', sub: '/40', side: 'left', yLocal: 475 },
+          { key: 'time', title: 'TIME', main: '0:08', sub: '.840', side: 'left', yLocal: 545 },
+          { key: 'finesse', title: 'FINESSE', main: '100%', sub: ' 0F', side: 'right', yLocal: 490 },
+        ];
+
+    for (const c of counterList) {
+      activeSet.add(c.key);
+      const cfg = getEl(bIdx, c.key);
+      if (!cfg.visible || cfg.opacity <= 0.01) continue;
+      const sc = S * cfg.scale;
+      const baseX = c.side === 'left' ? (leftSideX - 10 * S) : (rightSideX + 10 * S);
+      const cxPos = baseX + cfg.dx * S;
+      const cyPos = wellY + c.yLocal * S + cfg.dy * S;
+      const dim = drawCounterText(c.title, c.main, c.sub, cxPos, cyPos, c.side, sc, cfg.opacity);
+      const boxX = c.side === 'left' ? cxPos - dim.w + 4 * sc : cxPos - 4 * sc;
+      pushBox(bIdx, c.key, `board[${bIdx}].${c.key}`, 'hud', boxX, cyPos - 2 * sc, dim.w, dim.h, S);
+    }
+
+    // G. Username nameplate (exact lp.generic.ns.username: bg y=610, h=26; text size 19 at y=615)
+    const userCfg = getEl(bIdx, 'username');
+    activeSet.add('username');
+    if (userCfg.visible && userCfg.opacity > 0.01) {
+      const sc = S * userCfg.scale;
+      const uw = 300 * sc;
+      const uh = 26 * sc;
+      const ux = wellX + wellW / 2 - uw / 2 + userCfg.dx * S;
+      const uy = wellY + 610 * S + userCfg.dy * S;
+      ctx.save();
+      ctx.globalAlpha = userCfg.opacity;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.fillRect(ux, uy, uw, uh);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `600 ${19 * sc}px ${HUN_FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(bIdx === 0 ? 'PLAYER 1' : 'PLAYER 2', ux + uw / 2, uy + 4 * sc);
+      ctx.restore();
+      pushBox(bIdx, 'username', `board[${bIdx}].username`, 'hud', ux, uy, uw, uh, S);
+    }
+  });
+
+  // H. Exact drawMatchScoreboard from export-runner.js (HUN font, exact TETR.IO gradients & score boxes)
+  if (is2P && scoreboardCheck?.checked && !scoreboardCheck?.disabled) {
+    const sbDx = Number(hud?.scoreboard?.dx) || 0;
+    const sbDy = Number(hud?.scoreboard?.dy) || 0;
+    const sbSc = Math.max(0.5, Math.min(1.5, Number(hud?.scoreboard?.scale) || 1));
+    const k = sbSc;
+    const cx = W / 2 + sbDx;
+    const top = 16 + sbDy;
+    const radius = 4;
+    const titleH = 22 * k;
+    const rowH = 40 * k;
+    const plateW = 176 * k;
+    const sepW = 30 * k;
+    const fullW = plateW * 2 + sepW;
+    const left = cx - fullW / 2;
+
+    const rr = (x, y, w, h, r, fill) => {
+      ctx.fillStyle = fill;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      ctx.fill();
+    };
+
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    rr(left, top, fullW, titleH, [radius, radius, 0, 0], 'rgba(0, 0, 0, 0.6)');
+    ctx.font = `400 ${16 * k}px ${HUN_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.fillText('TETRA LEAGUE FT5', cx, top + titleH / 2 + 1);
+
+    const ry = top + titleH;
+    // Left (blue) plate
+    const gL = ctx.createLinearGradient(left + plateW, 0, left, 0);
+    gL.addColorStop(0, 'rgba(0, 45, 128, 0.85)');
+    gL.addColorStop(1, 'rgba(0, 90, 255, 0.35)');
+    rr(left, ry, plateW, rowH, [0, 0, 0, radius], gL);
+    // Left score box
+    const boxW = 36 * k;
+    rr(left + plateW - boxW, ry, boxW, rowH, 0, 'rgba(0, 90, 255, 0.92)');
+
+    // Center divider
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+    ctx.fillRect(cx - sepW / 2, ry, sepW, rowH);
+
+    // Right (red) plate
+    const rx = cx + sepW / 2;
+    const gR = ctx.createLinearGradient(rx, 0, rx + plateW, 0);
+    gR.addColorStop(0, 'rgba(128, 0, 0, 0.85)');
+    gR.addColorStop(1, 'rgba(255, 0, 0, 0.35)');
+    rr(rx, ry, plateW, rowH, [0, 0, radius, 0], gR);
+    // Right score box
+    rr(rx, ry, boxW, rowH, 0, 'rgba(255, 0, 0, 0.92)');
+
+    // Names & scores
+    ctx.fillStyle = '#ffffff';
+    ctx.font = `500 ${17 * k}px ${HUN_FONT}`;
+    ctx.textAlign = 'right';
+    ctx.fillText('PLAYER 1', left + plateW - boxW - 10 * k, ry + rowH / 2 + 1);
+    ctx.textAlign = 'left';
+    ctx.fillText('PLAYER 2', rx + boxW + 10 * k, ry + rowH / 2 + 1);
+
+    ctx.font = `900 ${32 * k}px ${HUN_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.fillText('0', left + plateW - boxW / 2, ry + rowH / 2 + 2);
+    ctx.fillText('0', rx + boxW / 2, ry + rowH / 2 + 2);
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.font = `700 ${20 * k}px ${HUN_FONT}`;
+    ctx.fillText('-', cx, ry + rowH / 2);
+    ctx.restore();
+  }
+
+  // I. Profile Cards Preview (TETR.IO .tetra_modal style)
+  if (profileCheck?.checked) {
+    const drawBlankProfile = (cfg, side, isTwo) => {
+      const op = cfg && Number.isFinite(Number(cfg.opacity)) ? Math.max(0, Math.min(1, Number(cfg.opacity))) : 1;
+      if (op <= 0.01) return;
+      const sc = Math.max(0.5, Math.min(1.5, Number(cfg?.scale) || 1));
+      const dx = Number(cfg?.dx) || 0;
+      const dy = Number(cfg?.dy) || 0;
+      const w = (isTwo ? 640 : 740) * sc;
+      const h = (isTwo ? 240 : 280) * sc;
+      const cy = H - 28 - h / 2 + dy;
+      const cx = (isTwo ? (side === 0 ? 32 + w / 2 : W - 32 - w / 2) : W / 2) + dx;
+      const x = cx - w / 2;
+      const y = cy - h / 2;
+      ctx.save();
+      ctx.globalAlpha = op;
+      ctx.fillStyle = 'rgba(18, 20, 28, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, 6 * sc);
+      ctx.fill();
+      const av = 92 * sc;
+      ctx.fillStyle = 'rgba(255,255,255,0.1)';
+      ctx.beginPath();
+      ctx.roundRect(x + 22 * sc, y + 22 * sc, av, av, 5 * sc);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${32 * sc}px ${HUN_FONT}`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText(side === 0 ? 'PLAYER 1' : 'PLAYER 2', x + 22 * sc + av + 18 * sc, y + 26 * sc);
+      ctx.restore();
+    };
+    drawBlankProfile(hud?.profile, 0, is2P);
+    if (is2P) drawBlankProfile(hud?.profile2, 1, true);
+  }
+
+  // J. Exact drawNowPlayingToast from export-runner.js (HUN font + \u01FF music note glyph)
+  if (nowPlayingCheck?.checked && !nowPlayingCheck?.disabled) {
+    const npDx = Number(hud?.nowPlaying?.dx) || 0;
+    const npDy = Number(hud?.nowPlaying?.dy) || 0;
+    const npSc = Math.max(0.5, Math.min(1.5, Number(hud?.nowPlaying?.scale) || 1));
+    const cx = W / 2 + npDx;
+    const y = is2P ? (H - 72 + npDy) : (56 + npDy);
+    const fontPx = 24 * npSc;
+    const icon = layoutAssets.fontReady ? '\u01FF' : '♪';
+    const text = 'NOW PLAYING - TETR.IO BGM';
+    ctx.save();
+    ctx.font = `400 ${fontPx}px ${HUN_FONT}`;
+    ctx.textBaseline = is2P ? 'bottom' : 'top';
+    ctx.shadowColor = '#000000';
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 2;
+    ctx.shadowBlur = 4;
+    const iconW = ctx.measureText(icon).width;
+    const iconGap = 0.25 * fontPx;
+    const textW = ctx.measureText(text).width;
+    const startX = cx - (iconW + iconGap + textW) / 2;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+    ctx.fillText(icon, startX, y);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, startX + iconW + iconGap, y);
+    ctx.restore();
+  }
+
+  // Sync live Inspector state so bounding boxes lock 1:1 with zero lag!
+  hudSnapState.hasImage = true;
+  hudSnapState.ready = true;
+  hudSnapState.activeElements = activeSet;
+  hudSnapState.elementBounds = elementBounds;
+  hudSnapState.inspectorBoxes = inspectorBoxes;
+  hudBlankCanvas.classList.remove('hidden');
+  hudEnginePreview?.classList.add('hidden');
+  hudStage?.classList.add('has-live-engine');
+  setHudPlaceholder('', '', false);
+  setHudBadge(layoutAssets.fontReady ? 'TETR.IO 1:1 · 60FPS' : 'INSTANT 60FPS', 'is-live');
+}
+
+function isHudTabActive() {
+  return Boolean(document.getElementById('tab-hud')?.classList.contains('active'));
+}
+
+function setHudBadge(label, cls = '') {
+  if (!hudEngineBadge) return;
+  hudEngineBadge.textContent = label;
+  hudEngineBadge.classList.remove('is-live', 'is-busy', 'is-err');
+  if (cls) hudEngineBadge.classList.add(cls);
+}
+
+function setHudPlaceholder(title, sub, visible) {
+  if (!hudEnginePlaceholder) return;
+  if (hudPlaceholderTitle && title !== undefined) hudPlaceholderTitle.textContent = title;
+  if (hudPlaceholderSub && sub !== undefined) hudPlaceholderSub.textContent = sub;
+  hudEnginePlaceholder.classList.toggle('hidden', !visible);
+}
+
+function pickHudSnapTime(info, shuffle = false) {
+  if (!info) {
+    hudSnapState.round = 1;
+    hudSnapState.startSec = 0;
+    return;
+  }
+  const rounds = info.singleplayer ? 1 : Math.max(1, Number(info.roundCount) || 1);
+  const round = shuffle && rounds > 1 ? 1 + Math.floor(Math.random() * rounds) : 1;
+  const durs = Array.isArray(info.roundDurations) ? info.roundDurations : [];
+  const dur = Math.max(3, Number(durs[round - 1]) || Number(info.estimatedSeconds) || 20);
+  const minT = Math.min(2.5, dur * 0.2);
+  const maxT = Math.max(minT + 0.5, dur - 2.0);
+  const startSec = shuffle
+    ? minT + Math.random() * Math.max(0.5, maxT - minT)
+    : Math.min(8, Math.max(minT, dur * 0.25));
+  hudSnapState.round = round;
+  hudSnapState.startSec = Number(startSec.toFixed(2));
+}
+
+function onHudReplayLoaded(info) {
+  hudSnapState.seq++;
+  hudSnapState.ready = false;
+  hudSnapState.error = '';
+  pickHudSnapTime(info, false);
+  if (info) {
+    hudPreview2P = !info.singleplayer;
+  }
+  syncHudSourceBtns();
+  if (usingBlankBoard()) {
+    renderInstantBlankBoard();
+    renderHudDetailTabs();
+    updateHudUi();
+    return;
+  }
+  hudSnapState.hasImage = false;
+  hudSnapState.activeElements = new Set();
+  hudSnapState.elementBounds = {};
+  hudSnapState.inspectorBoxes = [];
+  hudStage?.classList.remove('has-live-engine');
+  hudBlankCanvas?.classList.add('hidden');
+  hudEnginePreview?.classList.add('hidden');
+  hudEnginePreview?.removeAttribute('src');
+  setHudBadge('IDLE');
+  setHudPlaceholder(
+    'Replay preview ready',
+    'Switch to Layout tab or adjust controls to render directly from the engine.',
+    true
+  );
+  renderHudDetailTabs();
+  updateHudUi();
+}
+
+function resetHudSnapshotForRender() {
+  clearTimeout(hudSnapState.timer);
+  hudSnapState.timer = null;
+  hudSnapState.running = false;
+  hudSnapState.queuedAfterRun = false;
+  hudSnapState.ready = false;
+  hudSnapState.seq++;
+}
+
+function handleHudSnapProgress(data) {
+  if (!hudSnapState.running || !isHudTabActive()) return false;
+  if (data?.stage) {
+    const pct = typeof data.progress === 'number' ? ` · ${Math.round(Math.max(0, Math.min(1, data.progress)) * 100)}%` : '';
+    setHudBadge('LOADING', 'is-busy');
+    if (!hudSnapState.hasImage) {
+      setHudPlaceholder('Rendering live engine preview...', `${data.stage}${pct}`, true);
+    }
+  }
+  return true;
+}
+
+function scheduleLayoutPreview(delayMs = 60) {
+  if (usingBlankBoard()) {
+    clearTimeout(hudSnapState.timer);
+    hudSnapState.timer = null;
+    renderInstantBlankBoard();
+    renderHudDetailTabs();
+    updateHudUi();
+    return;
+  }
+  if (!isHudTabActive()) return;
+  if (typeof window.api?.renderLayoutPreview !== 'function') return;
+  if (hudSnapState.running) {
+    hudSnapState.queuedAfterRun = true;
+    return;
+  }
+  clearTimeout(hudSnapState.timer);
+  hudSnapState.timer = setTimeout(() => {
+    hudSnapState.timer = null;
+    requestLayoutPreview();
+  }, delayMs);
+}
+
+async function requestLayoutPreview() {
+  clearTimeout(hudSnapState.timer);
+  hudSnapState.timer = null;
+  if (usingBlankBoard()) {
+    renderInstantBlankBoard();
+    renderHudDetailTabs();
+    updateHudUi();
+    return;
+  }
+  if (!isHudTabActive() || busy) return;
+  if (typeof window.api?.renderLayoutPreview !== 'function') return;
+  syncHudSourceBtns();
+  const seq = ++hudSnapState.seq;
+  hudSnapState.running = true;
+  hudSnapState.queuedAfterRun = false;
+  hudSnapState.error = '';
+  clipEngineAlive = true;
+  clearTimeout(clipIdleTimer);
+  setHudBadge(hudSnapState.ready ? 'UPDATING' : 'RENDERING', 'is-busy');
+  hudBlankCanvas?.classList.add('hidden');
+  if (!hudSnapState.hasImage || hudEnginePreview?.classList.contains('hidden')) {
+    setHudPlaceholder(
+      'Rendering live engine preview...',
+      `Round ${hudSnapState.round} · ${hudSnapState.startSec.toFixed(1)}s`,
+      true
+    );
+  }
+  try {
+    const job = buildJobOptions();
+    const res = await window.api.renderLayoutPreview({
+      ...job,
+      replayPath: selectedReplayPath,
+      blankBoard: false,
+      hudLayout: getHudLayout(true),
+      clip: `${hudSnapState.round}:${hudSnapState.startSec.toFixed(2)}:0.2`,
+    });
+    if (seq !== hudSnapState.seq) return;
+    hudSnapState.running = false;
+    if (!res || res.superseded || !res.dataUrl) return;
+    hudSnapState.ready = true;
+    hudSnapState.hasImage = true;
+    hudPreview2P = !res.singleplayer;
+    syncHudSourceBtns();
+    hudSnapState.activeElements = new Set(Array.isArray(res.activeElements) ? res.activeElements : []);
+    hudSnapState.elementBounds = res.elementBounds && typeof res.elementBounds === 'object' ? res.elementBounds : {};
+    hudSnapState.inspectorBoxes = Array.isArray(res.inspectorBoxes) ? res.inspectorBoxes : [];
+    if (hudEnginePreview) {
+      hudEnginePreview.src = res.dataUrl;
+      hudEnginePreview.classList.remove('hidden');
+    }
+    hudBlankCanvas?.classList.add('hidden');
+    hudStage?.classList.add('has-live-engine');
+    setHudPlaceholder('', '', false);
+    setHudBadge('ENGINE LIVE', 'is-live');
+    renderHudDetailTabs();
+    updateHudUi();
+  } catch (err) {
+    if (seq !== hudSnapState.seq) return;
+    hudSnapState.running = false;
+    const msg = err?.message || String(err);
+    if (msg !== 'superseded') {
+      hudSnapState.error = msg;
+      setHudBadge('ERROR', 'is-err');
+      setHudPlaceholder('Preview failed', msg.split('\n')[0], true);
+    }
+  } finally {
+    if (seq === hudSnapState.seq) {
+      armClipIdle();
+      if (hudSnapState.queuedAfterRun && isHudTabActive() && !busy) {
+        hudSnapState.queuedAfterRun = false;
+        scheduleLayoutPreview(20);
+      }
+    }
+  }
+}
 
 const hudGroups = {
   board: {
     x: document.getElementById('hudBoardXRange'),
     y: document.getElementById('hudBoardYRange'),
+    s: document.getElementById('hudBoardScaleRange'),
     xv: document.getElementById('hudBoardXVal'),
     yv: document.getElementById('hudBoardYVal'),
+    sv: document.getElementById('hudBoardScaleVal'),
     box: document.getElementById('hudBoxBoard'),
     meta: document.getElementById('hudBoxBoardMeta'),
     reset: document.getElementById('hudResetBoardBtn'),
-    pos: (dx, dy) => {
-      const zoom = Math.max(0.5, Math.min(1.3, (Number(boardSizeRange?.value) || 100) / 100));
+    pos: (dx, dy, k) => {
+      const liveB = hudSnapState.hasImage ? hudSnapState.elementBounds?.board : null;
+      if (liveB && liveB.w > 0 && liveB.h > 0) return { cx: liveB.cx, cy: liveB.cy, w: liveB.w, h: liveB.h };
+      const zoom = Math.max(0.5, Math.min(1.3, (Number(boardSizeRange?.value) || 100) / 100)) * (k || 1);
       const w = (hudPreview2P ? 1490 : 720) * zoom;
       const h = 800 * zoom;
       return { cx: 960 + dx, cy: 517 + dy, w, h };
+    },
+  },
+  board2: {
+    x: document.getElementById('hudBoard2XRange'),
+    y: document.getElementById('hudBoard2YRange'),
+    s: document.getElementById('hudBoard2ScaleRange'),
+    xv: document.getElementById('hudBoard2XVal'),
+    yv: document.getElementById('hudBoard2YVal'),
+    sv: document.getElementById('hudBoard2ScaleVal'),
+    pos: (dx, dy, k) => {
+      const zoom = Math.max(0.5, Math.min(1.3, (Number(boardSizeRange?.value) || 100) / 100)) * (k || 1);
+      return { cx: 1324 + dx, cy: 543 + dy, w: 345 * zoom, h: 690 * zoom };
     },
   },
   scoreboard: {
@@ -4636,6 +5770,11 @@ const hudGroups = {
   },
 };
 
+const hudBoardLinkBtn = document.getElementById('hudBoardLinkBtn');
+const hudBoardLinkIcon = document.getElementById('hudBoardLinkIcon');
+const hudBoard2Controls = document.getElementById('hudBoard2Controls');
+let hudBoardLinked = true;
+
 const hudProfileLinkBtn = document.getElementById('hudProfileLinkBtn');
 const hudProfileLinkIcon = document.getElementById('hudProfileLinkIcon');
 const hudProfile2Controls = document.getElementById('hudProfile2Controls');
@@ -4643,6 +5782,15 @@ let hudProfileLinked = false;
 
 const CHAIN_LINKED_SVG = '<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 1 1 0 10h-2"/><line x1="8" y1="12" x2="16" y2="12"/>';
 const CHAIN_BROKEN_SVG = '<path d="M9 17H7A5 5 0 0 1 7 7h2"/><path d="M15 7h2a5 5 0 0 1 0 10h-2"/><line x1="8" y1="12" x2="10.5" y2="12"/><line x1="13.5" y1="12" x2="16" y2="12"/><line x1="11" y1="6" x2="13" y2="18"/>';
+
+function syncBoardLinkBtn() {
+  if (!hudBoardLinkBtn) return;
+  if (hudBoardLinkIcon) {
+    hudBoardLinkIcon.innerHTML = hudBoardLinked ? CHAIN_LINKED_SVG : CHAIN_BROKEN_SVG;
+  }
+  hudBoardLinkBtn.title = hudBoardLinked ? 'Move & scale P1 & P2 boards together (On)' : 'Move & scale P1 & P2 boards separately (Off)';
+  hudBoardLinkBtn.classList.toggle('btn-primary', hudBoardLinked);
+}
 
 function syncProfileLinkBtn() {
   if (!hudProfileLinkBtn) return;
@@ -4653,8 +5801,7 @@ function syncProfileLinkBtn() {
   hudProfileLinkBtn.classList.toggle('btn-primary', hudProfileLinked);
 }
 
-function getHudLayout(forceRead = false) {
-  if (!forceRead && !expLayoutTabCheck?.checked) return null;
+function getHudLayout() {
   const read = (g) => {
     const opRaw = g.o ? Number(g.o.value) : 100;
     const opacity = Number.isFinite(opRaw) ? Math.max(0, Math.min(1, opRaw / 100)) : 1;
@@ -4665,13 +5812,36 @@ function getHudLayout(forceRead = false) {
       ...(g.o ? { opacity } : {}),
     };
   };
+  const serializeStore = (store) => {
+    const out = {};
+    for (const d of BOARD_DETAIL_DEFS) {
+      const st = store[d.key];
+      if (isDetailModified(st)) {
+        out[d.key] = {
+          visible: st.visible !== false,
+          dx: Math.round(Number(st.dx) || 0),
+          dy: Math.round(Number(st.dy) || 0),
+          scale: Math.max(0.4, Math.min(2.0, Number(st.scale) || 1)),
+          opacity: Math.max(0, Math.min(1, Number(st.opacity ?? 1))),
+        };
+      }
+    }
+    return out;
+  };
+  const board1 = read(hudGroups.board);
+  const board2 = hudBoardLinked ? { ...board1 } : read(hudGroups.board2);
   return {
-    board: read(hudGroups.board),
+    board: board1,
+    board2,
+    boardLinked: hudBoardLinked,
     scoreboard: read(hudGroups.scoreboard),
     profile: read(hudGroups.profile),
     profile2: read(hudGroups.profile2),
     nowPlaying: read(hudGroups.nowPlaying),
     profileLinked: hudProfileLinked,
+    elements: serializeStore(hudElementsState),
+    elementsP1: serializeStore(hudElementsP1State),
+    elementsP2: serializeStore(hudElementsP2State),
   };
 }
 
@@ -4681,13 +5851,501 @@ function saveHudLayout() {
   } catch { }
 }
 
+function renderHudDetailTabs() {
+  if (!hudDetailTabs) return;
+  syncHudScopeBar();
+  const store = getDetailStore();
+  hudDetailTabs.innerHTML = '';
+  for (const def of BOARD_DETAIL_DEFS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'hud-detail-pill';
+    btn.dataset.detailKey = def.key;
+    const st = store[def.key] || defaultDetailEntry();
+    const sharedSt = hudElementsState[def.key] || defaultDetailEntry();
+    const eff = isDetailModified(st) ? st : sharedSt;
+    if (def.key === hudSelectedDetail) btn.classList.add('is-selected');
+    if (isDetailModified(st)) btn.classList.add('is-modified');
+    if (eff.visible === false) btn.classList.add('is-hidden-el');
+    if (hudSnapState.activeElements.has(def.key)) {
+      const dot = document.createElement('span');
+      dot.className = 'hud-detail-dot';
+      dot.title = 'Active in preview';
+      btn.appendChild(dot);
+    }
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = def.label;
+    btn.appendChild(labelSpan);
+    btn.addEventListener('click', () => {
+      hudSelectedDetail = hudSelectedDetail === def.key ? null : def.key;
+      syncHudDetailEditor();
+      renderHudDetailTabs();
+      renderHudDetailOverlay();
+    });
+    hudDetailTabs.appendChild(btn);
+  }
+}
+
+function syncHudDetailEditor() {
+  syncHudScopeBar();
+  const def = hudSelectedDetail ? BOARD_DETAIL_MAP[hudSelectedDetail] : null;
+  const inputs = [hudDetailVisibleCheck, hudDetailXRange, hudDetailYRange, hudDetailScaleRange, hudDetailOpacityRange];
+  if (!def) {
+    if (hudDetailActiveName) {
+      hudDetailActiveName.textContent = 'None';
+      hudDetailActiveName.classList.add('is-empty');
+    }
+    if (hudDetailVisibleLabel) hudDetailVisibleLabel.textContent = 'Select an element above or click on the preview';
+    if (hudDetailVisibleCheck) hudDetailVisibleCheck.checked = true;
+    if (hudDetailXRange) hudDetailXRange.value = '0';
+    if (hudDetailYRange) hudDetailYRange.value = '0';
+    if (hudDetailScaleRange) hudDetailScaleRange.value = '100';
+    if (hudDetailOpacityRange) hudDetailOpacityRange.value = '100';
+    if (hudDetailXVal) hudDetailXVal.textContent = '0 px';
+    if (hudDetailYVal) hudDetailYVal.textContent = '0 px';
+    if (hudDetailScaleVal) hudDetailScaleVal.textContent = '100%';
+    if (hudDetailOpacityVal) hudDetailOpacityVal.textContent = '100%';
+    for (const inp of inputs) if (inp) inp.disabled = true;
+    if (hudDetailResetBtn) hudDetailResetBtn.disabled = true;
+    hudDetailControls?.classList.add('is-unselected');
+    hudDetailControls?.classList.remove('is-hidden-detail');
+    return;
+  }
+  for (const inp of inputs) if (inp) inp.disabled = false;
+  if (hudDetailResetBtn) hudDetailResetBtn.disabled = false;
+  hudDetailControls?.classList.remove('is-unselected');
+  const store = getDetailStore();
+  const own = store[def.key] || defaultDetailEntry();
+  const st = (hudDetailScope !== 'both' && !isDetailModified(own))
+    ? (hudElementsState[def.key] || own)
+    : own;
+  const scopeSuffix = hudDetailScope === 'p1' ? ' (P1)' : hudDetailScope === 'p2' ? ' (P2)' : '';
+  if (hudDetailActiveName) {
+    hudDetailActiveName.textContent = `${def.label}${scopeSuffix}`;
+    hudDetailActiveName.classList.remove('is-empty');
+  }
+  if (hudDetailVisibleLabel) hudDetailVisibleLabel.textContent = `Show ${def.label}${scopeSuffix}`;
+  if (hudDetailVisibleCheck) hudDetailVisibleCheck.checked = st.visible !== false;
+  if (hudDetailXRange) hudDetailXRange.value = String(Math.round(Number(st.dx) || 0));
+  if (hudDetailYRange) hudDetailYRange.value = String(Math.round(Number(st.dy) || 0));
+  if (hudDetailScaleRange) hudDetailScaleRange.value = String(Math.round((Number(st.scale) || 1) * 100));
+  if (hudDetailOpacityRange) hudDetailOpacityRange.value = String(Math.round((Number(st.opacity ?? 1)) * 100));
+  if (hudDetailXVal) hudDetailXVal.textContent = `${Math.round(Number(st.dx) || 0)} px`;
+  if (hudDetailYVal) hudDetailYVal.textContent = `${Math.round(Number(st.dy) || 0)} px`;
+  if (hudDetailScaleVal) hudDetailScaleVal.textContent = `${Math.round((Number(st.scale) || 1) * 100)}%`;
+  if (hudDetailOpacityVal) hudDetailOpacityVal.textContent = `${Math.round((Number(st.opacity ?? 1)) * 100)}%`;
+  hudDetailControls?.classList.toggle('is-hidden-detail', st.visible === false);
+}
+
+function setHudInspectorPill(pillEl, label, x, y, w, h) {
+  if (!pillEl) return;
+  pillEl.textContent = '';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'hud-tag-name';
+  nameEl.textContent = label;
+  const metaEl = document.createElement('span');
+  metaEl.className = 'hud-tag-meta';
+  metaEl.textContent = `${Math.round(x)}, ${Math.round(y)} · ${Math.round(w)}×${Math.round(h)}`;
+  pillEl.appendChild(nameEl);
+  pillEl.appendChild(metaEl);
+}
+
+function setHudStatusBar(info, fallbackCount = 0) {
+  if (!hudInspectorCount) return;
+  hudInspectorCount.textContent = '';
+  if (info) {
+    const dot = document.createElement('span');
+    dot.className = `hud-status-dot hud-cat-${info.cat || 'hud'}`;
+    const name = document.createElement('strong');
+    name.textContent = info.label;
+    const coords = document.createElement('code');
+    coords.textContent = `${Math.round(info.x)}, ${Math.round(info.y)} · ${Math.round(info.w)}×${Math.round(info.h)} px`;
+    hudInspectorCount.appendChild(dot);
+    hudInspectorCount.appendChild(name);
+    hudInspectorCount.appendChild(coords);
+    return;
+  }
+  hudInspectorCount.textContent = `${fallbackCount} elements · Hover or drag any box`;
+}
+
+let hudLastBoxCount = 0;
+
+function clearHudSnapGuides() {
+  if (hudSnapGuides) hudSnapGuides.innerHTML = '';
+}
+
+function renderHudSnapGuides(guides) {
+  if (!hudSnapGuides || !hudStage) return;
+  hudSnapGuides.innerHTML = '';
+  if (!guides || !guides.length) return;
+  const rect = hudStage.getBoundingClientRect();
+  const sx = (rect.width || 640) / 1920;
+  const sy = (rect.height || 360) / 1080;
+  for (const g of guides) {
+    const line = document.createElement('div');
+    line.className = `hud-snap-line ${g.axis === 'x' ? 'is-v' : 'is-h'}${g.isCenter ? ' is-center' : ''}`;
+    if (g.axis === 'x') {
+      line.style.left = `${g.pos * sx}px`;
+      line.style.top = `${Math.max(0, g.start) * sy}px`;
+      line.style.height = `${Math.max(2, (g.end - g.start) * sy)}px`;
+    } else {
+      line.style.top = `${g.pos * sy}px`;
+      line.style.left = `${Math.max(0, g.start) * sx}px`;
+      line.style.width = `${Math.max(2, (g.end - g.start) * sx)}px`;
+    }
+    hudSnapGuides.appendChild(line);
+  }
+}
+
+function collectHudSnapTargets(excludeFn) {
+  const targets = [];
+  const boxes = Array.isArray(hudSnapState.inspectorBoxes) ? hudSnapState.inspectorBoxes : [];
+  for (const b of boxes) {
+    if (!b || !(b.w > 0 && b.h > 0)) continue;
+    if (excludeFn && excludeFn(b)) continue;
+    const isBoardWell = b.key === 'board' || b.key === 'board2';
+    if (!isBoardWell) {
+      const bIdx = Number(b.boardIndex) || 0;
+      const perSt = bIdx === 1 ? hudElementsP2State[b.key] : hudElementsP1State[b.key];
+      const effSt = isDetailModified(perSt) ? perSt : (hudElementsState[b.key] || defaultDetailEntry());
+      if (effSt.visible === false) continue;
+    }
+    const l = b.cx - b.w / 2;
+    const t = b.cy - b.h / 2;
+    targets.push({ l, cx: b.cx, r: l + b.w, t, cy: b.cy, b: t + b.h });
+  }
+  for (const key of ['scoreboard', 'profile', 'profile2', 'nowPlaying']) {
+    const g = hudGroups[key];
+    if (!g?.box || g.box.classList.contains('hidden') || g.box.classList.contains('is-disabled')) continue;
+    if (excludeFn && excludeFn({ key, id: `group:${key}` })) continue;
+    const dx = Number(g.x?.value) || 0;
+    const dy = Number(g.y?.value) || 0;
+    const k = g.s ? (Number(g.s.value) || 100) / 100 : 1;
+    const p = g.pos(dx, dy, k);
+    targets.push({ l: p.cx - p.w / 2, cx: p.cx, r: p.cx + p.w / 2, t: p.cy - p.h / 2, cy: p.cy, b: p.cy + p.h / 2 });
+  }
+  return targets;
+}
+
+function computeHudSnap(dragRect, targets, threshold = 10) {
+  let bestX = null;
+  let bestY = null;
+  const dragXPoints = [dragRect.l, dragRect.cx, dragRect.r];
+  const dragYPoints = [dragRect.t, dragRect.cy, dragRect.b];
+
+  const tryX = (val, tPos, startY, endY, isCenter = false) => {
+    const diff = tPos - val;
+    const abs = Math.abs(diff);
+    if (abs <= threshold && (!bestX || abs < bestX.abs)) {
+      bestX = { abs, adj: diff, pos: tPos, start: Math.min(dragRect.t, startY), end: Math.max(dragRect.b, endY), isCenter };
+    }
+  };
+  const tryY = (val, tPos, startX, endX, isCenter = false) => {
+    const diff = tPos - val;
+    const abs = Math.abs(diff);
+    if (abs <= threshold && (!bestY || abs < bestY.abs)) {
+      bestY = { abs, adj: diff, pos: tPos, start: Math.min(dragRect.l, startX), end: Math.max(dragRect.r, endX), isCenter };
+    }
+  };
+
+  // Stage centerlines
+  for (const xVal of dragXPoints) tryX(xVal, 960, 0, 1080, true);
+  for (const yVal of dragYPoints) tryY(yVal, 540, 0, 1920, true);
+
+  // Align against every other visible element (left, center, right / top, center, bottom + edge-to-edge)
+  for (const t of targets) {
+    const tx = [t.l, t.cx, t.r];
+    const ty = [t.t, t.cy, t.b];
+    for (const dxp of dragXPoints) {
+      for (const txp of tx) tryX(dxp, txp, t.t, t.b, false);
+    }
+    for (const dyp of dragYPoints) {
+      for (const typ of ty) tryY(dyp, typ, t.l, t.r, false);
+    }
+  }
+
+  const guides = [];
+  if (bestX) {
+    guides.push({ axis: 'x', pos: bestX.pos, start: bestX.start, end: bestX.end, isCenter: bestX.isCenter });
+  }
+  if (bestY) {
+    guides.push({ axis: 'y', pos: bestY.pos, start: bestY.start, end: bestY.end, isCenter: bestY.isCenter });
+  }
+  return { adjX: bestX ? bestX.adj : 0, adjY: bestY ? bestY.adj : 0, guides };
+}
+
+function renderHudDetailOverlay() {
+  if (!hudDetailOverlay || !hudStage || hudDraggingDetail) return;
+  hudDetailOverlay.innerHTML = '';
+  const boxes = Array.isArray(hudSnapState.inspectorBoxes) && hudSnapState.inspectorBoxes.length
+    ? hudSnapState.inspectorBoxes
+    : Object.entries(hudSnapState.elementBounds || {})
+        .filter(([k]) => k !== 'board' && k !== 'board2')
+        .map(([k, b]) => ({ ...b, key: k, tag: b.label || k, category: 'hud' }));
+  let visibleCount = 0;
+  if (!hudSnapState.hasImage || !boxes.length) {
+    hudLastBoxCount = 0;
+    setHudStatusBar(null, 0);
+    return;
+  }
+  const rect = hudStage.getBoundingClientRect();
+  const stageW = rect.width || 640;
+  const stageH = rect.height || 360;
+  const sx = stageW / 1920;
+  const sy = stageH / 1080;
+  let selectedStatus = null;
+
+  for (const b of boxes) {
+    if (!b || !(b.w > 0 && b.h > 0)) continue;
+    const isBoardWell = b.key === 'board' || b.key === 'board2';
+    const def = isBoardWell
+      ? { key: b.key, label: b.key === 'board2' ? 'Board P2' : 'Board P1', short: 'Board' }
+      : BOARD_DETAIL_MAP[b.key];
+    if (!def) continue;
+    const bIdx = Number(b.boardIndex) || 0;
+    if (!isBoardWell) {
+      const perSt = bIdx === 1 ? hudElementsP2State[b.key] : hudElementsP1State[b.key];
+      const effSt = isDetailModified(perSt) ? perSt : (hudElementsState[b.key] || defaultDetailEntry());
+      if (effSt.visible === false) continue;
+    }
+    visibleCount++;
+    const cat = b.category || (isBoardWell ? 'board' : 'hud');
+    const cleanLabel = isBoardWell
+      ? (hudPreview2P ? (bIdx === 1 ? 'P2 · Board' : 'P1 · Board') : 'Board')
+      : (hudPreview2P ? `P${bIdx + 1} · ${def.short}` : def.short);
+    const bx = b.x ?? Math.round(b.cx - b.w / 2);
+    const by = b.y ?? Math.round(b.cy - b.h / 2);
+    const bw = Math.round(b.w);
+    const bh = Math.round(b.h);
+
+    const el = document.createElement('div');
+    el.className = 'hud-detail-box';
+    el.dataset.cat = cat;
+    if (bx + bw > 1720) el.classList.add('tag-align-right');
+    if (by < 44) el.classList.add('tag-below');
+    const scopeMatches = hudDetailScope === 'both' || (hudDetailScope === 'p1' && bIdx === 0) || (hudDetailScope === 'p2' && bIdx === 1);
+    const isSel = !isBoardWell && b.key === hudSelectedDetail && scopeMatches;
+    if (isSel) {
+      el.classList.add('is-selected');
+      if (!selectedStatus) selectedStatus = { cat, label: cleanLabel, x: bx, y: by, w: bw, h: bh };
+    }
+    el.title = `Drag to move ${cleanLabel} (${bx}, ${by} · ${bw}×${bh})`;
+    el.style.left = `${b.cx * sx}px`;
+    el.style.top = `${b.cy * sy}px`;
+    el.style.width = `${Math.max(18, b.w * sx)}px`;
+    el.style.height = `${Math.max(14, b.h * sy)}px`;
+
+    const tag = document.createElement('span');
+    tag.className = 'hud-detail-box-tag';
+    setHudInspectorPill(tag, cleanLabel, bx, by, bw, bh);
+    el.appendChild(tag);
+
+    el.addEventListener('pointerenter', () => {
+      if (!hudDraggingDetail) setHudStatusBar({ cat, label: cleanLabel, x: bx, y: by, w: bw, h: bh });
+    });
+    el.addEventListener('pointerleave', () => {
+      if (!hudDraggingDetail) setHudStatusBar(selectedStatus, hudLastBoxCount);
+    });
+
+    el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !hudStage) return;
+      e.preventDefault();
+      e.stopPropagation();
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('is-selected', 'is-dragging');
+      hudDraggingDetail = true;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const initLeft = b.cx * sx;
+      const initTop = b.cy * sy;
+      const stRect = hudStage.getBoundingClientRect();
+      const stageTo1080X = 1920 / Math.max(1, stRect.width);
+      const stageTo1080Y = 1080 / Math.max(1, stRect.height);
+      let moved = false;
+
+      if (isBoardWell) {
+        if (hudPreview2P && hudDetailScope !== 'both') {
+          hudDetailScope = bIdx === 1 ? 'p2' : 'p1';
+          hudLastSeparatePlayer = hudDetailScope;
+          syncHudDetailEditor();
+          renderHudDetailTabs();
+        }
+        const useB2 = b.key === 'board2' && hudPreview2P && !hudBoardLinked;
+        const bg = useB2 ? hudGroups.board2 : hudGroups.board;
+        const peer = hudBoardLinked && hudPreview2P ? (bg === hudGroups.board ? hudGroups.board2 : hudGroups.board) : null;
+        const initDx = Number(bg.x?.value) || 0;
+        const initDy = Number(bg.y?.value) || 0;
+        const snapTargets = collectHudSnapTargets((cand) => {
+          if (hudBoardLinked) return cand.boardIndex !== undefined;
+          return cand.boardIndex === bIdx;
+        });
+        const onMove = (ev) => {
+          let moveX1080 = (ev.clientX - startX) * stageTo1080X;
+          let moveY1080 = (ev.clientY - startY) * stageTo1080Y;
+          if (!ev.altKey) {
+            const candL = bx + moveX1080;
+            const candT = by + moveY1080;
+            const snap = computeHudSnap(
+              { l: candL, cx: candL + bw / 2, r: candL + bw, t: candT, cy: candT + bh / 2, b: candT + bh, w: bw, h: bh },
+              snapTargets,
+              10
+            );
+            moveX1080 += snap.adjX;
+            moveY1080 += snap.adjY;
+            renderHudSnapGuides(snap.guides);
+          } else {
+            clearHudSnapGuides();
+          }
+          const nx = Math.max(Number(bg.x.min), Math.min(Number(bg.x.max), Math.round((initDx + moveX1080) / 2) * 2));
+          const ny = Math.max(Number(bg.y.min), Math.min(Number(bg.y.max), Math.round((initDy + moveY1080) / 2) * 2));
+          const sxVal = String(Math.abs(nx) <= 8 ? 0 : nx);
+          const syVal = String(Math.abs(ny) <= 8 ? 0 : ny);
+          bg.x.value = sxVal;
+          bg.y.value = syVal;
+          if (peer) {
+            if (peer.x) peer.x.value = sxVal;
+            if (peer.y) peer.y.value = syVal;
+          }
+          const appliedX1080 = Number(sxVal) - initDx;
+          const appliedY1080 = Number(syVal) - initDy;
+          el.style.left = `${initLeft + appliedX1080 / stageTo1080X}px`;
+          el.style.top = `${initTop + appliedY1080 / stageTo1080Y}px`;
+          const liveX = bx + appliedX1080;
+          const liveY = by + appliedY1080;
+          setHudInspectorPill(tag, cleanLabel, liveX, liveY, bw, bh);
+          setHudStatusBar({ cat, label: cleanLabel, x: liveX, y: liveY, w: bw, h: bh });
+          moved = true;
+          if (bg.xv) bg.xv.textContent = `${bg.x.value} px`;
+          if (bg.yv) bg.yv.textContent = `${bg.y.value} px`;
+          if (peer?.xv) peer.xv.textContent = `${peer.x.value} px`;
+          if (peer?.yv) peer.yv.textContent = `${peer.y.value} px`;
+          if (usingBlankBoard()) renderInstantBlankBoard();
+          else if (hudSnapState.ready) scheduleLayoutPreview(45);
+        };
+        const onUp = () => {
+          hudDraggingDetail = false;
+          clearHudSnapGuides();
+          el.classList.remove('is-dragging');
+          el.removeEventListener('pointermove', onMove);
+          el.removeEventListener('pointerup', onUp);
+          el.removeEventListener('pointercancel', onUp);
+          if (moved) {
+            saveHudLayout();
+            scheduleLayoutPreview(10);
+            clipState.dirtyForEngine = true;
+          } else {
+            renderHudDetailOverlay();
+          }
+        };
+        el.addEventListener('pointermove', onMove);
+        el.addEventListener('pointerup', onUp);
+        el.addEventListener('pointercancel', onUp);
+        return;
+      }
+
+      hudSelectedDetail = b.key;
+      if (hudPreview2P && hudDetailScope !== 'both') {
+        hudDetailScope = bIdx === 1 ? 'p2' : 'p1';
+        hudLastSeparatePlayer = hudDetailScope;
+      }
+      const targetStore = getDetailStore();
+      if (hudDetailScope !== 'both' && !isDetailModified(targetStore[b.key])) {
+        targetStore[b.key] = { ...(hudElementsState[b.key] || defaultDetailEntry()) };
+      }
+      syncHudDetailEditor();
+      renderHudDetailTabs();
+      const curSt = targetStore[b.key] || (targetStore[b.key] = defaultDetailEntry());
+      const initDx = Number(curSt.dx) || 0;
+      const initDy = Number(curSt.dy) || 0;
+      const dxFactor = Number(b.dxPer1080) || 1;
+      const dyFactor = Number(b.dyPer1080) || 1;
+      const snapTargets = collectHudSnapTargets((cand) => {
+        if (cand.id === b.id) return true;
+        if (hudDetailScope === 'both' && cand.key === b.key) return true;
+        return false;
+      });
+
+      const onMove = (ev) => {
+        let moveX1080 = (ev.clientX - startX) * stageTo1080X;
+        let moveY1080 = (ev.clientY - startY) * stageTo1080Y;
+        if (!ev.altKey) {
+          const candL = bx + moveX1080;
+          const candT = by + moveY1080;
+          const snap = computeHudSnap(
+            { l: candL, cx: candL + bw / 2, r: candL + bw, t: candT, cy: candT + bh / 2, b: candT + bh, w: bw, h: bh },
+            snapTargets,
+            10
+          );
+          moveX1080 += snap.adjX;
+          moveY1080 += snap.adjY;
+          renderHudSnapGuides(snap.guides);
+        } else {
+          clearHudSnapGuides();
+        }
+        const rawDx = initDx + moveX1080 * dxFactor;
+        const rawDy = initDy + moveY1080 * dyFactor;
+        const minX = Number(hudDetailXRange?.min) || -1800;
+        const maxX = Number(hudDetailXRange?.max) || 1800;
+        const minY = Number(hudDetailYRange?.min) || -1080;
+        const maxY = Number(hudDetailYRange?.max) || 1080;
+        const clampedX = Math.max(minX, Math.min(maxX, Math.round(rawDx / 2) * 2));
+        const clampedY = Math.max(minY, Math.min(maxY, Math.round(rawDy / 2) * 2));
+        curSt.dx = Math.abs(clampedX) <= 4 ? 0 : clampedX;
+        curSt.dy = Math.abs(clampedY) <= 4 ? 0 : clampedY;
+        const appliedX1080 = (curSt.dx - initDx) / Math.max(0.01, dxFactor);
+        const appliedY1080 = (curSt.dy - initDy) / Math.max(0.01, dyFactor);
+        el.style.left = `${initLeft + appliedX1080 / stageTo1080X}px`;
+        el.style.top = `${initTop + appliedY1080 / stageTo1080Y}px`;
+        const liveX = bx + appliedX1080;
+        const liveY = by + appliedY1080;
+        setHudInspectorPill(tag, cleanLabel, liveX, liveY, bw, bh);
+        setHudStatusBar({ cat, label: cleanLabel, x: liveX, y: liveY, w: bw, h: bh });
+        moved = true;
+        syncHudDetailEditor();
+        if (usingBlankBoard()) renderInstantBlankBoard();
+        else if (hudSnapState.ready) scheduleLayoutPreview(45);
+      };
+      const onUp = () => {
+        hudDraggingDetail = false;
+        clearHudSnapGuides();
+        el.classList.remove('is-dragging');
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', onUp);
+        el.removeEventListener('pointercancel', onUp);
+        if (moved) {
+          saveHudLayout();
+          renderHudDetailTabs();
+          scheduleLayoutPreview(10);
+          clipState.dirtyForEngine = true;
+        } else {
+          renderHudDetailOverlay();
+        }
+      };
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', onUp);
+      el.addEventListener('pointercancel', onUp);
+    });
+    hudDetailOverlay.appendChild(el);
+  }
+  const extraOverlays = [hudGroups.scoreboard?.box, hudGroups.profile?.box, hudGroups.profile2?.box, hudGroups.nowPlaying?.box]
+    .filter((bx) => bx && !bx.classList.contains('hidden') && !bx.classList.contains('is-disabled')).length;
+  hudLastBoxCount = visibleCount + extraOverlays;
+  setHudStatusBar(selectedStatus, hudLastBoxCount);
+}
+
 function updateHudUi() {
   const rect = hudStage?.getBoundingClientRect();
   const stageW = rect?.width || 640;
   const stageH = rect?.height || 360;
   const sx = stageW / 1920;
   const sy = stageH / 1080;
+  if (hudBoard2Controls) {
+    const collapsed = !hudPreview2P || hudBoardLinked;
+    hudBoard2Controls.classList.toggle('is-collapsed', collapsed);
+    hudBoard2Controls.setAttribute('aria-hidden', collapsed ? 'true' : 'false');
+  }
   hudProfile2Controls?.classList.toggle('hidden', !hudPreview2P);
+  syncHudScopeBar();
   for (const [key, g] of Object.entries(hudGroups)) {
     const dx = Number(g.x?.value) || 0;
     const dy = Number(g.y?.value) || 0;
@@ -4698,11 +6356,22 @@ function updateHudUi() {
     if (g.yv) g.yv.textContent = `${dy} px`;
     if (g.sv) g.sv.textContent = `${sc}%`;
     if (g.ov) g.ov.textContent = `${op}%`;
-    if (g.meta) g.meta.textContent = g.s ? `${dx}, ${dy} · ${sc}%` : `${dx}, ${dy}`;
     const k = sc / 100;
     const p = g.pos(dx, dy, k);
+    if (g.meta) {
+      const px = Math.round(p.cx - p.w / 2);
+      const py = Math.round(p.cy - p.h / 2);
+      const pw = Math.round(p.w);
+      const ph = Math.round(p.h);
+      if (key === 'scoreboard') setHudInspectorPill(g.meta, 'Scoreboard', px, py, pw, ph);
+      else if (key === 'profile') setHudInspectorPill(g.meta, hudPreview2P ? 'P1 · Profile' : 'Profile', px, py, pw, ph);
+      else if (key === 'profile2') setHudInspectorPill(g.meta, 'P2 · Profile', px, py, pw, ph);
+      else if (key === 'nowPlaying') setHudInspectorPill(g.meta, 'Now Playing', px, py, pw, ph);
+      else g.meta.textContent = g.s ? `${dx}, ${dy} · ${sc}%` : `${dx}, ${dy}`;
+    }
     if (g.box) {
       if (key === 'profile2') g.box.classList.toggle('hidden', !hudPreview2P);
+      if (key === 'scoreboard') g.box.classList.toggle('hidden', !hudPreview2P);
       g.box.style.left = `${p.cx * sx}px`;
       g.box.style.top = `${p.cy * sy}px`;
       g.box.style.width = `${Math.max(40, p.w * sx)}px`;
@@ -4710,7 +6379,9 @@ function updateHudUi() {
       g.box.style.opacity = g.o && profileCheck?.checked ? String(Math.max(0.12, op / 100)) : '';
     }
   }
+  syncHudSourceBtns();
   syncHudDisabledStates();
+  renderHudDetailOverlay();
 }
 
 function syncHudDisabledStates() {
@@ -4730,29 +6401,131 @@ for (const el of [scoreboardCheck, profileCheck, nowPlayingCheck]) {
   el?.addEventListener('change', () => {
     syncHudDisabledStates();
     if (el === nowPlayingCheck) renderCustomBgmPlaylist();
+    if (isHudTabActive()) scheduleLayoutPreview(60);
   });
 }
 
 function loadHudLayout() {
+  const loadStore = (rawObj, targetStore) => {
+    if (!rawObj || typeof rawObj !== 'object') return;
+    const readEntry = (item) => ({
+      visible: item.visible !== false,
+      dx: Number.isFinite(Number(item.dx)) ? Math.round(Number(item.dx)) : 0,
+      dy: Number.isFinite(Number(item.dy)) ? Math.round(Number(item.dy)) : 0,
+      scale: Number.isFinite(Number(item.scale)) ? Math.max(0.4, Math.min(2.0, Number(item.scale))) : 1,
+      opacity: Number.isFinite(Number(item.opacity)) ? Math.max(0, Math.min(1, Number(item.opacity))) : 1,
+    });
+    if (rawObj.actionText && typeof rawObj.actionText === 'object') {
+      for (const k of ['tspin', 'clear', 'combo', 'also']) {
+        if (!rawObj[k]) targetStore[k] = readEntry(rawObj.actionText);
+      }
+    }
+    if (rawObj.bars && typeof rawObj.bars === 'object') {
+      for (const k of ['garbageBar', 'progressBar']) {
+        if (!rawObj[k]) targetStore[k] = readEntry(rawObj.bars);
+      }
+    }
+    for (const def of BOARD_DETAIL_DEFS) {
+      const item = rawObj[def.key];
+      if (!item || typeof item !== 'object') continue;
+      targetStore[def.key] = readEntry(item);
+    }
+  };
   try {
     const raw = localStorage.getItem(HUD_STORAGE_KEY);
     if (raw) {
       const d = JSON.parse(raw);
+      if (typeof d?.boardLinked === 'boolean') hudBoardLinked = d.boardLinked;
       if (typeof d?.profileLinked === 'boolean') hudProfileLinked = d.profileLinked;
       for (const [key, g] of Object.entries(hudGroups)) {
-        const item = d?.[key];
+        const item = d?.[key] || (key === 'board2' ? d?.board : null);
         if (!item) continue;
         if (g.x && Number.isFinite(Number(item.dx))) g.x.value = String(Math.round(Number(item.dx)));
         if (g.y && Number.isFinite(Number(item.dy))) g.y.value = String(Math.round(Number(item.dy)));
         if (g.s && Number.isFinite(Number(item.scale))) g.s.value = String(Math.round(Number(item.scale) * 100));
         if (g.o && Number.isFinite(Number(item.opacity))) g.o.value = String(Math.max(0, Math.min(100, Math.round(Number(item.opacity) * 100))));
       }
+      loadStore(d?.elements, hudElementsState);
+      loadStore(d?.elementsP1, hudElementsP1State);
+      loadStore(d?.elementsP2, hudElementsP2State);
     }
   } catch { }
+  syncBoardLinkBtn();
   syncProfileLinkBtn();
+  if (usingBlankBoard()) renderInstantBlankBoard();
+  renderHudDetailTabs();
+  syncHudDetailEditor();
   updateHudUi();
+  loadLayoutEngineAssets();
 }
 loadHudLayout();
+
+function applyHudDetailInputs(commit = false) {
+  if (!hudSelectedDetail || !BOARD_DETAIL_MAP[hudSelectedDetail]) return;
+  const store = getDetailStore();
+  const st = store[hudSelectedDetail] || (store[hudSelectedDetail] = defaultDetailEntry());
+  st.visible = hudDetailVisibleCheck ? Boolean(hudDetailVisibleCheck.checked) : true;
+  st.dx = Math.round(Number(hudDetailXRange?.value) || 0);
+  st.dy = Math.round(Number(hudDetailYRange?.value) || 0);
+  st.scale = Math.max(0.4, Math.min(2.0, (Number(hudDetailScaleRange?.value) || 100) / 100));
+  st.opacity = Math.max(0, Math.min(1, (Number(hudDetailOpacityRange?.value) || 100) / 100));
+  syncHudDetailEditor();
+  if (commit) {
+    saveHudLayout();
+    renderHudDetailTabs();
+    clipState.dirtyForEngine = true;
+    scheduleLayoutPreview(15);
+  } else {
+    if (usingBlankBoard()) renderInstantBlankBoard();
+    updateHudUi();
+    if (!usingBlankBoard() && hudSnapState.ready) scheduleLayoutPreview(50);
+  }
+}
+
+hudDetailVisibleCheck?.addEventListener('change', () => applyHudDetailInputs(true));
+for (const el of [hudDetailXRange, hudDetailYRange, hudDetailScaleRange, hudDetailOpacityRange]) {
+  el?.addEventListener('input', () => applyHudDetailInputs(false));
+  el?.addEventListener('change', () => applyHudDetailInputs(true));
+}
+
+hudDetailResetBtn?.addEventListener('click', () => {
+  if (!hudSelectedDetail || !BOARD_DETAIL_MAP[hudSelectedDetail]) return;
+  const store = getDetailStore();
+  store[hudSelectedDetail] = defaultDetailEntry();
+  syncHudDetailEditor();
+  renderHudDetailTabs();
+  saveHudLayout();
+  clipState.dirtyForEngine = true;
+  scheduleLayoutPreview(15);
+});
+
+hudStage?.addEventListener('pointerdown', (e) => {
+  if (e.target?.closest?.('.hud-detail-box, .hud-box')) return;
+  if (hudSelectedDetail !== null) {
+    hudSelectedDetail = null;
+    syncHudDetailEditor();
+    renderHudDetailTabs();
+    renderHudDetailOverlay();
+  }
+});
+
+hudDetailResetAllBtn?.addEventListener('click', () => {
+  if (hudDetailScope === 'both') {
+    for (const def of BOARD_DETAIL_DEFS) {
+      hudElementsState[def.key] = defaultDetailEntry();
+      hudElementsP1State[def.key] = defaultDetailEntry();
+      hudElementsP2State[def.key] = defaultDetailEntry();
+    }
+  } else {
+    const store = getDetailStore();
+    for (const def of BOARD_DETAIL_DEFS) store[def.key] = defaultDetailEntry();
+  }
+  syncHudDetailEditor();
+  renderHudDetailTabs();
+  saveHudLayout();
+  clipState.dirtyForEngine = true;
+  scheduleLayoutPreview(15);
+});
 
 function resetHudGroup(key) {
   const g = hudGroups[key];
@@ -4765,21 +6538,63 @@ function resetHudGroup(key) {
 
 for (const [key, g] of Object.entries(hudGroups)) {
   for (const el of [g.x, g.y, g.s, g.o]) {
-    el?.addEventListener('input', updateHudUi);
+    el?.addEventListener('input', () => {
+      if (key === 'board' && hudBoardLinked) {
+        if (hudGroups.board2.x && g.x) hudGroups.board2.x.value = g.x.value;
+        if (hudGroups.board2.y && g.y) hudGroups.board2.y.value = g.y.value;
+        if (hudGroups.board2.s && g.s) hudGroups.board2.s.value = g.s.value;
+      }
+      if (usingBlankBoard()) renderInstantBlankBoard();
+      updateHudUi();
+      if (!usingBlankBoard() && hudSnapState.ready) scheduleLayoutPreview(50);
+    });
     el?.addEventListener('change', () => {
+      if (key === 'board' && hudBoardLinked) {
+        if (hudGroups.board2.x && g.x) hudGroups.board2.x.value = g.x.value;
+        if (hudGroups.board2.y && g.y) hudGroups.board2.y.value = g.y.value;
+        if (hudGroups.board2.s && g.s) hudGroups.board2.s.value = g.s.value;
+      }
       updateHudUi();
       saveHudLayout();
-      scheduleClip();
+      if (isHudTabActive()) {
+        clipState.dirtyForEngine = true;
+        scheduleLayoutPreview(15);
+      } else {
+        scheduleClip();
+      }
     });
   }
   g.reset?.addEventListener('click', () => {
     resetHudGroup(key);
+    if (key === 'board') resetHudGroup('board2');
     if (key === 'profile') resetHudGroup('profile2');
+    if (usingBlankBoard()) renderInstantBlankBoard();
     updateHudUi();
     saveHudLayout();
-    scheduleClip();
+    if (isHudTabActive()) {
+      clipState.dirtyForEngine = true;
+      scheduleLayoutPreview(15);
+    } else {
+      scheduleClip();
+    }
   });
   if (g.box) {
+    const boxCat = key === 'scoreboard' ? 'hud' : key === 'board' ? 'board' : 'overlays';
+    g.box.addEventListener('pointerenter', () => {
+      if (hudDraggingDetail) return;
+      const dx = Number(g.x?.value) || 0;
+      const dy = Number(g.y?.value) || 0;
+      const k = g.s ? (Number(g.s.value) || 100) / 100 : 1;
+      const p = g.pos(dx, dy, k);
+      const lbl = key === 'scoreboard' ? 'Scoreboard'
+        : key === 'profile' ? (hudPreview2P ? 'P1 · Profile' : 'Profile')
+        : key === 'profile2' ? 'P2 · Profile'
+        : key === 'nowPlaying' ? 'Now Playing' : 'Board';
+      setHudStatusBar({ cat: boxCat, label: lbl, x: p.cx - p.w / 2, y: p.cy - p.h / 2, w: p.w, h: p.h });
+    });
+    g.box.addEventListener('pointerleave', () => {
+      if (!hudDraggingDetail) renderHudDetailOverlay();
+    });
     g.box.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || !hudStage) return;
       e.preventDefault();
@@ -4797,16 +6612,46 @@ for (const [key, g] of Object.entries(hudGroups)) {
       const rect = hudStage.getBoundingClientRect();
       const scaleX = 1920 / Math.max(1, rect.width);
       const scaleY = 1080 / Math.max(1, rect.height);
+      const kScale = g.s ? (Number(g.s.value) || 100) / 100 : 1;
+      const initPos = g.pos(initDx, initDy, kScale);
+      const snapTargets = collectHudSnapTargets((cand) => {
+        if (cand.id === `group:${key}`) return true;
+        if (peer && cand.id === `group:${key === 'profile' ? 'profile2' : 'profile'}`) return true;
+        return false;
+      });
       let moved = false;
 
       const onMove = (ev) => {
-        const deltaX = Math.round(((ev.clientX - startX) * scaleX) / 2) * 2;
-        const deltaY = Math.round(((ev.clientY - startY) * scaleY) / 2) * 2;
+        let deltaX = (ev.clientX - startX) * scaleX;
+        let deltaY = (ev.clientY - startY) * scaleY;
+        if (!ev.altKey) {
+          const candCx = initPos.cx + deltaX;
+          const candCy = initPos.cy + deltaY;
+          const snap = computeHudSnap(
+            {
+              l: candCx - initPos.w / 2,
+              cx: candCx,
+              r: candCx + initPos.w / 2,
+              t: candCy - initPos.h / 2,
+              cy: candCy,
+              b: candCy + initPos.h / 2,
+              w: initPos.w,
+              h: initPos.h,
+            },
+            snapTargets,
+            10
+          );
+          deltaX += snap.adjX;
+          deltaY += snap.adjY;
+          renderHudSnapGuides(snap.guides);
+        } else {
+          clearHudSnapGuides();
+        }
         const clamp = (el, v) => Math.max(Number(el.min), Math.min(Number(el.max), v));
-        const nx = clamp(g.x, initDx + deltaX);
-        const ny = clamp(g.y, initDy + deltaY);
-        const snappedX = Math.abs(nx) <= 10 ? 0 : nx;
-        const snappedY = Math.abs(ny) <= 10 ? 0 : ny;
+        const nx = clamp(g.x, Math.round((initDx + deltaX) / 2) * 2);
+        const ny = clamp(g.y, Math.round((initDy + deltaY) / 2) * 2);
+        const snappedX = Math.abs(nx) <= 8 ? 0 : nx;
+        const snappedY = Math.abs(ny) <= 8 ? 0 : ny;
         if (g.x) g.x.value = String(snappedX);
         if (g.y) g.y.value = String(snappedY);
         if (peer) {
@@ -4816,9 +6661,12 @@ for (const [key, g] of Object.entries(hudGroups)) {
           if (peer.y) peer.y.value = String(clamp(peer.y, peerInitDy + appliedDy));
         }
         moved = true;
+        if (usingBlankBoard()) renderInstantBlankBoard();
         updateHudUi();
+        if (!usingBlankBoard() && hudSnapState.ready) scheduleLayoutPreview(50);
       };
       const onUp = () => {
+        clearHudSnapGuides();
         g.box.classList.remove('is-dragging');
         peer?.box?.classList.remove('is-dragging');
         g.box.removeEventListener('pointermove', onMove);
@@ -4826,7 +6674,12 @@ for (const [key, g] of Object.entries(hudGroups)) {
         g.box.removeEventListener('pointercancel', onUp);
         if (moved) {
           saveHudLayout();
-          scheduleClip();
+          if (isHudTabActive()) {
+            clipState.dirtyForEngine = true;
+            scheduleLayoutPreview(15);
+          } else {
+            scheduleClip();
+          }
         }
       };
       g.box.addEventListener('pointermove', onMove);
@@ -4836,65 +6689,97 @@ for (const [key, g] of Object.entries(hudGroups)) {
   }
 }
 
+hudBoardLinkBtn?.addEventListener('click', () => {
+  hudBoardLinked = !hudBoardLinked;
+  if (hudBoardLinked) {
+    if (hudGroups.board2.x && hudGroups.board.x) hudGroups.board2.x.value = hudGroups.board.x.value;
+    if (hudGroups.board2.y && hudGroups.board.y) hudGroups.board2.y.value = hudGroups.board.y.value;
+    if (hudGroups.board2.s && hudGroups.board.s) hudGroups.board2.s.value = hudGroups.board.s.value;
+  }
+  syncBoardLinkBtn();
+  if (usingBlankBoard()) renderInstantBlankBoard();
+  updateHudUi();
+  saveHudLayout();
+  if (!usingBlankBoard() && hudSnapState.ready) scheduleLayoutPreview(15);
+});
+
 hudProfileLinkBtn?.addEventListener('click', () => {
   hudProfileLinked = !hudProfileLinked;
   syncProfileLinkBtn();
   saveHudLayout();
 });
 
+hudBlankBtn?.addEventListener('click', () => {
+  if (!selectedReplayPath || !clipState.info) {
+    hudBlankBoard = true;
+    syncHudSourceBtns();
+    renderInstantBlankBoard();
+    renderHudDetailTabs();
+    updateHudUi();
+    return;
+  }
+  hudBlankBoard = !hudBlankBoard;
+  hudSnapState.ready = false;
+  if (!hudBlankBoard) {
+    hudSnapState.hasImage = false;
+    hudEnginePreview?.classList.add('hidden');
+  }
+  syncHudSourceBtns();
+  scheduleLayoutPreview(10);
+});
+
+hudRefreshBtn?.addEventListener('click', () => {
+  if (!clipState.info || busy || usingBlankBoard()) return;
+  pickHudSnapTime(clipState.info, true);
+  hudSnapState.ready = false;
+  scheduleLayoutPreview(10);
+});
+
+hudOverlayToggleBtn?.addEventListener('click', () => {
+  hudGuidesVisible = !hudGuidesVisible;
+  hudStage?.classList.toggle('guides-hidden', !hudGuidesVisible);
+  hudInspectorLegend?.classList.toggle('is-hidden', !hudGuidesVisible);
+  hudOverlayToggleBtn.textContent = hudGuidesVisible ? 'Inspector: On' : 'Inspector: Off';
+});
+
 hudModeBtn?.addEventListener('click', () => {
   hudPreview2P = !hudPreview2P;
-  hudModeBtn.textContent = hudPreview2P ? 'Preview: 2P Versus' : 'Preview: 1P Solo';
+  syncHudSourceBtns();
+  if (usingBlankBoard()) {
+    renderInstantBlankBoard();
+    renderHudDetailTabs();
+  }
   updateHudUi();
 });
 
 hudResetAllBtn?.addEventListener('click', () => {
   for (const key of Object.keys(hudGroups)) resetHudGroup(key);
+  for (const def of BOARD_DETAIL_DEFS) {
+    hudElementsState[def.key] = defaultDetailEntry();
+    hudElementsP1State[def.key] = defaultDetailEntry();
+    hudElementsP2State[def.key] = defaultDetailEntry();
+  }
+  syncHudDetailEditor();
+  renderHudDetailTabs();
+  if (usingBlankBoard()) renderInstantBlankBoard();
   updateHudUi();
   saveHudLayout();
-  scheduleClip();
+  if (isHudTabActive()) {
+    clipState.dirtyForEngine = true;
+    scheduleLayoutPreview(15);
+  } else {
+    scheduleClip();
+  }
 });
 
-boardSizeRange?.addEventListener('input', updateHudUi);
+for (const el of [boardSizeRange, bgOpacityRange, boardOpacityRange, gridOpacityRange]) {
+  el?.addEventListener('input', () => {
+    if (usingBlankBoard()) renderInstantBlankBoard();
+    updateHudUi();
+    if (isHudTabActive() && !usingBlankBoard() && hudSnapState.ready) scheduleLayoutPreview(60);
+  });
+}
 
 if (hudStage && typeof ResizeObserver === 'function') {
   new ResizeObserver(updateHudUi).observe(hudStage);
 }
-
-// --- Experimental Options (Settings Modal) ---
-const EXP_LAYOUT_KEY = 'trdr_exp_layout_tab_v1';
-const layoutTabBtn = document.querySelector('.tab-btn[data-tab="hud"]');
-
-function applyExperimentalLayoutTab(enabled) {
-  const on = Boolean(enabled);
-  if (layoutTabBtn) {
-    layoutTabBtn.classList.toggle('is-collapsed', !on);
-    layoutTabBtn.setAttribute('aria-hidden', on ? 'false' : 'true');
-    layoutTabBtn.tabIndex = on ? 0 : -1;
-  }
-  if (!on && layoutTabBtn?.classList.contains('active')) {
-    document.querySelector('.tab-btn[data-tab="render"]')?.click();
-  }
-  requestAnimationFrame(() => {
-    if (typeof updateTabIndicator === 'function') updateTabIndicator();
-  });
-}
-
-layoutTabBtn?.addEventListener('transitionend', (e) => {
-  if (e.propertyName === 'height' && typeof updateTabIndicator === 'function') updateTabIndicator();
-});
-
-try {
-  const saved = localStorage.getItem(EXP_LAYOUT_KEY) === 'true';
-  if (expLayoutTabCheck) expLayoutTabCheck.checked = saved;
-  applyExperimentalLayoutTab(saved);
-} catch {
-  applyExperimentalLayoutTab(false);
-}
-
-expLayoutTabCheck?.addEventListener('change', () => {
-  const on = Boolean(expLayoutTabCheck.checked);
-  try { localStorage.setItem(EXP_LAYOUT_KEY, on ? 'true' : 'false'); } catch { }
-  applyExperimentalLayoutTab(on);
-  scheduleClip();
-});
